@@ -50,4 +50,8 @@ SKIP_NATIVE_BUILD=1 ./pack.sh
 - `/data/adb/modules/aghcore`：模块目录（模块 ID `aghcore`）
 - 更新源：`update/version.json`
 
-发布前同步更新 `module/module.prop`、`update/version.json` 与 `changelog.md`。
+## 版本发布
+
+- 版本号统一使用 `vMAJOR.MINOR.PATCH`（例如 `v1.0.0`），推送 `v*` 标签会触发 `.github/workflows/pack.yml` 构建并创建 Release。
+- `module/module.prop` 的 `version` 必须与标签一致；`versionCode` 为递增整数，从 `100` 开始。
+- 发布前同步更新 `module/module.prop`、`update/version.json` 与 `changelog.md`。

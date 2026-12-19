@@ -50,4 +50,8 @@ Outputs: `build/AGHCore_armv8.zip`; ARMv8 only.
 - `/data/adb/modules/aghcore`: module directory (module ID `aghcore`)
 - Update feed: `update/version.json`
 
-Update `module/module.prop`, `update/version.json` and `changelog.md` before a release.
+## Releasing
+
+- Versions use `vMAJOR.MINOR.PATCH` (for example `v1.0.0`). Pushing a `v*` tag triggers `.github/workflows/pack.yml` to build and create a GitHub Release.
+- `module/module.prop` `version` must match the tag; `versionCode` is an incrementing integer starting at `100`.
+- Update `module/module.prop`, `update/version.json` and `changelog.md` before a release.
