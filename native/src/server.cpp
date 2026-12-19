@@ -3,7 +3,8 @@
 // This is intentionally separate from aghctl: it listens on a
 // loopback UDP/TCP port, matches the simple ||domain^ / *substring* rules used
 // by the module, forwards everything else to plain UDP, DoT, or DoH upstreams,
-// and keeps a small TTL cache.  It is IPv4-only and has no Web API.
+// and keeps a small TTL cache.  Clients connect over IPv4 or IPv6 loopback;
+// upstream connections remain IPv4 and there is no Web API.
 
 #include "constants.h"
 #include "core_internal.h"
@@ -76,6 +77,36 @@ string endpointText(const sockaddr_in& endpoint) {
   return string(ip) + ":" + to_string(ntohs(endpoint.sin_port));
 }
 
+struct ClientAddress {
+  sockaddr_storage storage{};
+  socklen_t length = 0;
+};
+
+uint16_t clientPort(const ClientAddress& client) {
+  if (client.storage.ss_family == AF_INET) {
+    return ntohs(reinterpret_cast<const sockaddr_in*>(&client.storage)->sin_port);
+  }
+  if (client.storage.ss_family == AF_INET6) {
+    return ntohs(reinterpret_cast<const sockaddr_in6*>(&client.storage)->sin6_port);
+  }
+  return 0;
+}
+
+string clientText(const ClientAddress& client) {
+  char ip[INET6_ADDRSTRLEN] = "?";
+  if (client.storage.ss_family == AF_INET) {
+    const auto* address = reinterpret_cast<const sockaddr_in*>(&client.storage);
+    inet_ntop(AF_INET, &address->sin_addr, ip, sizeof ip);
+    return string(ip) + ":" + to_string(ntohs(address->sin_port));
+  }
+  if (client.storage.ss_family == AF_INET6) {
+    const auto* address = reinterpret_cast<const sockaddr_in6*>(&client.storage);
+    inet_ntop(AF_INET6, &address->sin6_addr, ip, sizeof ip);
+    return "[" + string(ip) + "]:" + to_string(ntohs(address->sin6_port));
+  }
+  return "?";
+}
+
 struct Attempt {
   enum class State { None, Udp, TcpConnecting, TcpSending, TcpReading, TlsPending, Failed };
 
@@ -96,7 +127,7 @@ struct Attempt {
 struct Query {
   bool from_tcp = false;
   int client_tcp_fd = -1;
-  sockaddr_in client_addr{};
+  ClientAddress client_addr{};
   uint16_t client_id = 0;
   ParsedQuery parsed;
   vector<uint8_t> request;
@@ -116,7 +147,7 @@ struct TcpConn {
   vector<uint8_t> out;
   bool query_pending = false;
   Clock::time_point deadline{};
-  sockaddr_in peer{};
+  ClientAddress peer{};
 };
 
 struct FilterState {
@@ -176,8 +207,10 @@ public:
       }
     }
     scheduleInitialFilterUpdate();
-    coreLog("listening on %s (udp+tcp), upstreams: %s (%s), cache: %zu, timeout: %dms",
-            endpointText(options_.listen_addr).c_str(), upstreams.c_str(),
+    coreLog("listening on %s and [::1]:%u (udp+tcp), upstreams: %s (%s), cache: %zu, "
+            "timeout: %dms",
+            endpointText(options_.listen_addr).c_str(),
+            static_cast<unsigned>(ntohs(options_.listen_addr.sin_port)), upstreams.c_str(),
             options_.upstream_mode.c_str(), options_.cache_entries, options_.timeout_ms);
 
     while (!g_stop) {
@@ -215,46 +248,63 @@ private:
 
   bool filterUpdatesEnabled() const { return !filter_sources_.empty(); }
 
-  bool setupListeners() {
-    udp_fd_ = createSocket(SOCK_DGRAM);
-    if (udp_fd_ < 0) {
-      coreLog("socket(udp) failed: %s", std::strerror(errno));
+  int createSocket(int type, int family = AF_INET) {
+    const int fd = socket(family, type, 0);
+    if (fd >= 0) setCloexec(fd);
+    return fd;
+  }
+
+  bool bindLoopback(int family, int type, int& out_fd) {
+    const int fd = createSocket(type, family);
+    if (fd < 0) {
+      coreLog("socket failed: %s", std::strerror(errno));
       return false;
     }
     const int one = 1;
-    setsockopt(udp_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(udp_fd_, reinterpret_cast<const sockaddr*>(&options_.listen_addr),
-             sizeof(options_.listen_addr)) != 0) {
-      coreLog("bind udp %s failed: %s", endpointText(options_.listen_addr).c_str(),
-              std::strerror(errno));
-      return false;
-    }
-    if (!setNonblocking(udp_fd_)) {
-      coreLog("cannot make UDP socket non-blocking: %s", std::strerror(errno));
-      return false;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+
+    const string label = family == AF_INET
+                             ? endpointText(options_.listen_addr)
+                             : "[::1]:" + to_string(ntohs(options_.listen_addr.sin_port));
+    if (family == AF_INET) {
+      if (bind(fd, reinterpret_cast<const sockaddr*>(&options_.listen_addr),
+               sizeof(options_.listen_addr)) != 0) {
+        coreLog("bind %s failed: %s", label.c_str(), std::strerror(errno));
+        close(fd);
+        return false;
+      }
+    } else {
+      setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+      sockaddr_in6 address{};
+      address.sin6_family = AF_INET6;
+      address.sin6_addr = in6addr_loopback;
+      address.sin6_port = options_.listen_addr.sin_port;
+      if (bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+        coreLog("bind %s failed: %s", label.c_str(), std::strerror(errno));
+        close(fd);
+        return false;
+      }
     }
 
-    tcp_fd_ = createSocket(SOCK_STREAM);
-    if (tcp_fd_ < 0) {
-      coreLog("socket(tcp) failed: %s", std::strerror(errno));
+    if (type == SOCK_STREAM && listen(fd, 128) != 0) {
+      coreLog("listen %s failed: %s", label.c_str(), std::strerror(errno));
+      close(fd);
       return false;
     }
-    setsockopt(tcp_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(tcp_fd_, reinterpret_cast<const sockaddr*>(&options_.listen_addr),
-             sizeof(options_.listen_addr)) != 0) {
-      coreLog("bind tcp %s failed: %s", endpointText(options_.listen_addr).c_str(),
-              std::strerror(errno));
+    if (!setNonblocking(fd)) {
+      coreLog("cannot make %s non-blocking: %s", label.c_str(), std::strerror(errno));
+      close(fd);
       return false;
     }
-    if (listen(tcp_fd_, 128) != 0) {
-      coreLog("listen tcp failed: %s", std::strerror(errno));
-      return false;
-    }
-    if (!setNonblocking(tcp_fd_)) {
-      coreLog("cannot make TCP listener non-blocking: %s", std::strerror(errno));
-      return false;
-    }
+    out_fd = fd;
     return true;
+  }
+
+  bool setupListeners() {
+    return bindLoopback(AF_INET, SOCK_DGRAM, udp_fd_) &&
+           bindLoopback(AF_INET, SOCK_STREAM, tcp_fd_) &&
+           bindLoopback(AF_INET6, SOCK_DGRAM, udp6_fd_) &&
+           bindLoopback(AF_INET6, SOCK_STREAM, tcp6_fd_);
   }
 
   void cleanup() {
@@ -277,6 +327,14 @@ private:
     if (tcp_fd_ >= 0) {
       close(tcp_fd_);
       tcp_fd_ = -1;
+    }
+    if (udp6_fd_ >= 0) {
+      close(udp6_fd_);
+      udp6_fd_ = -1;
+    }
+    if (tcp6_fd_ >= 0) {
+      close(tcp6_fd_);
+      tcp6_fd_ = -1;
     }
     if (urandom_fd_ >= 0) {
       close(urandom_fd_);
@@ -317,7 +375,7 @@ private:
     }
   }
 
-  void writeQueryLog(const sockaddr_in& client, const ParsedQuery& query, const char* action,
+  void writeQueryLog(const ClientAddress& client, const ParsedQuery& query, const char* action,
                      const string& detail) {
     if (query_log_ == nullptr) return;
     if (query_log_bytes_ >= QUERY_LOG_ROTATE_BYTES) rotateQueryLog();
@@ -329,13 +387,9 @@ private:
     char timestamp[32] = {0};
     std::strftime(timestamp, sizeof timestamp, "%Y-%m-%d %H:%M:%S", &local);
 
-    char ip[INET_ADDRSTRLEN] = "?";
-    inet_ntop(AF_INET, &client.sin_addr, ip, sizeof ip);
     string line = timestamp;
     line += ' ';
-    line += ip;
-    line += ':';
-    line += to_string(ntohs(client.sin_port));
+    line += clientText(client);
     line += ' ';
     line += dnsTypeText(query.qtype);
     line += ' ';
@@ -368,7 +422,7 @@ private:
     if (written > 0) query_log_bytes_ += written;
   }
 
-  void recordQuery(const sockaddr_in& client, const ParsedQuery& query, QueryResult result,
+  void recordQuery(const ClientAddress& client, const ParsedQuery& query, QueryResult result,
                    const char* action, const string& detail) {
     ++stat_total_;
     if (!stats_dirty_) {
@@ -440,12 +494,6 @@ private:
     stats_write_failed_ = false;
     stats_dirty_ = false;
     stats_flush_at_ = Clock::time_point{};
-  }
-
-  int createSocket(int type) {
-    const int fd = socket(AF_INET, type, 0);
-    if (fd >= 0) setCloexec(fd);
-    return fd;
   }
 
   uint16_t randomU16() {
@@ -1023,8 +1071,8 @@ private:
                 std::move(response));
   }
 
-  void replyClient(bool from_tcp, int tcp_fd, const sockaddr_in& address, const ParsedQuery& parsed,
-                   vector<uint8_t> response) {
+  void replyClient(bool from_tcp, int tcp_fd, const ClientAddress& address,
+                   const ParsedQuery& parsed, vector<uint8_t> response) {
     if (response.size() < 12) return;
     writeU16(response, 0, parsed.id);
 
@@ -1046,15 +1094,17 @@ private:
       if (!truncated.empty()) response = std::move(truncated);
     }
     if (response.size() > 65535) return;
-    const ssize_t sent = sendto(udp_fd_, response.data(), response.size(), 0,
-                                reinterpret_cast<const sockaddr*>(&address), sizeof address);
+    const int fd = address.storage.ss_family == AF_INET6 ? udp6_fd_ : udp_fd_;
+    const ssize_t sent =
+        sendto(fd, response.data(), response.size(), 0,
+               reinterpret_cast<const sockaddr*>(&address.storage), address.length);
     if (sent < 0 && options_.verbose) {
       coreLog("sendto client failed: %s", std::strerror(errno));
     }
   }
 
   void processRequest(vector<uint8_t> request, bool from_tcp, int tcp_fd,
-                      const sockaddr_in& client_addr) {
+                      const ClientAddress& client_addr) {
     if (request.size() < 12) {
       if (from_tcp) destroyTcpConn(tcp_fd);
       return;
@@ -1172,12 +1222,12 @@ private:
     startQueryAttempts(qid);
   }
 
-  void handleUdpListener() {
+  void handleUdpListener(int fd) {
     while (true) {
-      sockaddr_in from{};
-      socklen_t from_len = sizeof from;
-      const ssize_t n = recvfrom(udp_fd_, io_buf_.data(), io_buf_.size(), 0,
-                                 reinterpret_cast<sockaddr*>(&from), &from_len);
+      ClientAddress from;
+      from.length = sizeof from.storage;
+      const ssize_t n = recvfrom(fd, io_buf_.data(), io_buf_.size(), 0,
+                                 reinterpret_cast<sockaddr*>(&from.storage), &from.length);
       if (n < 0) {
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -1185,8 +1235,9 @@ private:
         break;
       }
       if (n == 0) continue;
-      const uint16_t source_port = ntohs(from.sin_port);
-      if (source_port >= UPSTREAM_BYPASS_SPORT_MIN && source_port <= UPSTREAM_BYPASS_SPORT_MAX) {
+      const uint16_t source_port = clientPort(from);
+      if (from.storage.ss_family == AF_INET && source_port >= UPSTREAM_BYPASS_SPORT_MIN &&
+          source_port <= UPSTREAM_BYPASS_SPORT_MAX) {
         // A redirected copy of our own upstream query; dropping it
         // prevents a loop if the iptables bypass rule is missing.
         const Clock::time_point now = Clock::now();
@@ -1203,11 +1254,11 @@ private:
     }
   }
 
-  void handleTcpAccept() {
+  void handleTcpAccept(int listen_fd) {
     while (true) {
-      sockaddr_in from{};
-      socklen_t from_len = sizeof from;
-      const int fd = accept(tcp_fd_, reinterpret_cast<sockaddr*>(&from), &from_len);
+      ClientAddress from;
+      from.length = sizeof from.storage;
+      const int fd = accept(listen_fd, reinterpret_cast<sockaddr*>(&from.storage), &from.length);
       if (fd < 0) {
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
@@ -1302,7 +1353,7 @@ private:
           }
           if (conn.in.size() >= 2 + length) {
             vector<uint8_t> request(conn.in.begin() + 2, conn.in.begin() + 2 + length);
-            const sockaddr_in peer = conn.peer;
+            const ClientAddress peer = conn.peer;
             conn.in.clear();
             processRequest(std::move(request), true, fd, peer);
             return;
@@ -1416,8 +1467,8 @@ private:
     vector<PollRef>& refs = poll_refs_;
     fds.clear();
     refs.clear();
-    fds.reserve(2 + tcp_conns_.size() + queries_.size() * 2);
-    refs.reserve(2 + tcp_conns_.size() + queries_.size() * 2);
+    fds.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
+    refs.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
 
     auto add = [&](int fd, short events, PollRef::Kind kind, int qid, int attempt_index = 0) {
       pollfd entry{};
@@ -1468,6 +1519,8 @@ private:
 
     add(udp_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
     add(tcp_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
+    add(udp6_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
+    add(tcp6_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
 
     const Clock::time_point now = Clock::now();
     Clock::time_point next = now + std::chrono::seconds(60);
@@ -1512,10 +1565,10 @@ private:
       if (revents == 0) continue;
       switch (refs[i].kind) {
         case PollRef::Kind::ListenUdp:
-          if (revents & POLLIN) handleUdpListener();
+          if (revents & POLLIN) handleUdpListener(refs[i].fd);
           break;
         case PollRef::Kind::ListenTcp:
-          if (revents & POLLIN) handleTcpAccept();
+          if (revents & POLLIN) handleTcpAccept(refs[i].fd);
           break;
         case PollRef::Kind::ClientTcp:
           handleTcpClientEvent(refs[i].fd, revents);
@@ -1540,6 +1593,8 @@ private:
   RuleSet rules_;
   int udp_fd_ = -1;
   int tcp_fd_ = -1;
+  int udp6_fd_ = -1;
+  int tcp6_fd_ = -1;
   int urandom_fd_ = -1;
   uint32_t rng_state_ = 0;
   int next_query_id_ = 1;

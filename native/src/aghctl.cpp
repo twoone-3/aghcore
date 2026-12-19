@@ -484,7 +484,6 @@ int cmdStatus(const Config& cfg, bool json, bool brief) {
 
     if (!brief) {
       out += ",\"iptables\":" + jsonBool(cfg.enable_iptables);
-      out += ",\"block_ipv6\":" + jsonBool(cfg.block_ipv6_dns);
       out += ",\"config\":" + configJson(cfg);
     }
 

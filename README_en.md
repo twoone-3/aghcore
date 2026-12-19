@@ -11,7 +11,7 @@ The module ID is `aghcore` and its module directory is `/data/adb/modules/aghcor
 
 ## Features
 
-- Local UDP/TCP DNS core listening on `127.0.0.1:5591` by default
+- Local UDP/TCP DNS core listening on `127.0.0.1:5591` and `[::1]:5591` by default (port configurable)
 - Plain UDP/TCP upstreams, DoT (TLS 1.2/1.3) and DoH (HTTP/2, ALPN `h2`, no HTTP/1.1 fallback)
 - `round_robin` failover and `parallel` racing modes
 - Rules: `||domain^`, `*glob*`, `@@` exceptions, hosts lines, `$important`, `$badfilter`
@@ -19,7 +19,8 @@ The module ID is `aghcore` and its module directory is `/data/adb/modules/aghcor
 - Positive cache, SOA-based negative cache and optimistic cache
 - Unified `agh.json` configuration parsed by the bundled JSON library, with validation and canonical writes via `aghctl config`
 - Module web UI with status, statistics, logs, configuration and filter-source management
-- Optional iptables DNS redirection with UID/username and address bypass lists
+- Automatic iptables/ip6tables DNS redirection: forwards IPv6 DNS when IPv6 NAT is available, otherwise blocks it while keeping hotspot DNS working
+- Optional UID/username and address bypass lists
 
 ## Install
 

@@ -154,8 +154,6 @@ json::Value filtersValue(const vector<FilterSource>& filters) {
 json::Value configValue(const Config& cfg) {
   json::Value module;
   module["enable_iptables"] = cfg.enable_iptables;
-  module["block_ipv6_dns"] = cfg.block_ipv6_dns;
-  module["bypass_tether_dns"] = cfg.bypass_tether_dns;
   module["redir_port"] = cfg.redir_port;
   module["startup_timeout"] = cfg.startup_timeout;
   module["run_user"] = cfg.run_user;
@@ -477,16 +475,12 @@ bool parseConfigDoc(const json::Value& doc, Config& cfg, string& error) {
 
   if (const json::Value* module = optionalObject(doc, "module", "module", error)) {
     if (!checkKeys(*module,
-                   {"enable_iptables", "block_ipv6_dns", "bypass_tether_dns", "redir_port",
-                    "startup_timeout", "run_user", "run_group", "ignore_dest_list",
-                    "ignore_src_list", "ignore_uid_list", "timezone"},
+                   {"enable_iptables", "redir_port", "startup_timeout", "run_user", "run_group",
+                    "ignore_dest_list", "ignore_src_list", "ignore_uid_list", "timezone"},
                    "module.", error)) {
       return false;
     }
     if (!readBool(*module, "enable_iptables", "module.enable_iptables", cfg.enable_iptables,
-                  error) ||
-        !readBool(*module, "block_ipv6_dns", "module.block_ipv6_dns", cfg.block_ipv6_dns, error) ||
-        !readBool(*module, "bypass_tether_dns", "module.bypass_tether_dns", cfg.bypass_tether_dns,
                   error) ||
         !readInt(*module, "redir_port", "module.redir_port", REDIR_PORT_MIN, REDIR_PORT_MAX,
                  cfg.redir_port, error) ||
@@ -722,8 +716,7 @@ bool parseFiltersValue(const string& raw, vector<FilterSource>& out, string& err
 bool setConfigValue(Config& cfg, const string& key, const string& raw, string& error) {
   const string value = trim(raw);
 
-  if (key == "module.enable_iptables" || key == "module.block_ipv6_dns" ||
-      key == "module.bypass_tether_dns" || key == "aghcore.cache_optimistic") {
+  if (key == "module.enable_iptables" || key == "aghcore.cache_optimistic") {
     bool parsed = false;
     if (!parseBoolText(value, parsed)) {
       error = key + " must be true or false";
@@ -731,10 +724,6 @@ bool setConfigValue(Config& cfg, const string& key, const string& raw, string& e
     }
     if (key == "module.enable_iptables")
       cfg.enable_iptables = parsed;
-    else if (key == "module.block_ipv6_dns")
-      cfg.block_ipv6_dns = parsed;
-    else if (key == "module.bypass_tether_dns")
-      cfg.bypass_tether_dns = parsed;
     else
       cfg.cache_optimistic = parsed;
     return true;
@@ -941,8 +930,6 @@ string configJson(const Config& cfg) { return formatJson(configValue(cfg), false
 vector<string> configKeys() {
   return {
       "module.enable_iptables",
-      "module.block_ipv6_dns",
-      "module.bypass_tether_dns",
       "module.redir_port",
       "module.startup_timeout",
       "module.run_user",

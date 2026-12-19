@@ -18,8 +18,6 @@ struct FilterSource {
 struct Config {
   // [module]
   bool enable_iptables{true};
-  bool block_ipv6_dns{true};
-  bool bypass_tether_dns{false};
   int redir_port{DEFAULT_REDIR_PORT};
   int startup_timeout{DEFAULT_STARTUP_TIMEOUT};
   std::string run_user{DEFAULT_RUN_USER};

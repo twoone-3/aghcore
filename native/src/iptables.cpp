@@ -60,7 +60,7 @@ bool ensureOutputJump(const string& command, const string& table, const string& 
 void addUidBypass(const Config& cfg, const string& command, const string& table,
                   const string& chain, int position, bool include_tether) {
   vector<string> uids = cfg.ignore_uid_list;
-  if (include_tether && cfg.bypass_tether_dns) uids.push_back(TETHER_UID);
+  if (include_tether) uids.push_back(TETHER_UID);
 
   for (const string& uid : uids) {
     if (!validUidToken(uid)) {
@@ -116,17 +116,17 @@ bool checkIpv6NatSupport() {
   list.insert(list.end(), {"-t", "nat", "-L"});
   if (!runOk(list)) return false;
 
-  const vector<string> test_rule = {"-t",      "nat",   "-A", "PREROUTING", "-p",        "tcp",
-                                    "--dport", "65534", "-j", "REDIRECT",   "--to-port", "65534"};
+  for (const char* protocol : {"udp", "tcp"}) {
+    vector<string> add = iptArgs(command);
+    add.insert(add.end(), {"-t", "nat", "-A", "PREROUTING", "-p", protocol, "--dport", "65534",
+                           "-j", "REDIRECT", "--to-port", "65534"});
+    if (!runOk(add)) return false;
 
-  vector<string> add = iptArgs(command);
-  add.insert(add.end(), test_rule.begin(), test_rule.end());
-  if (!runOk(add)) return false;
-
-  vector<string> del = iptArgs(command);
-  del.insert(del.end(), {"-t", "nat", "-D", "PREROUTING", "-p", "tcp", "--dport", "65534", "-j",
-                         "REDIRECT", "--to-port", "65534"});
-  runOk(del);
+    vector<string> del = iptArgs(command);
+    del.insert(del.end(), {"-t", "nat", "-D", "PREROUTING", "-p", protocol, "--dport", "65534",
+                           "-j", "REDIRECT", "--to-port", "65534"});
+    runOk(del);
+  }
   return true;
 }
 
@@ -214,26 +214,6 @@ void disableIptablesChain(const Config& cfg, const string& command, const string
   runOk(remove);
 }
 
-bool enableIpv6Iptables(const Config& cfg) {
-  if (!checkIpv6NatSupport()) {
-    logMsg(cfg, "IPv6 NAT is not supported, skipping IPv6 DNS hijack",
-           "IPv6 NAT 不支持，跳过 IPv6 DNS 劫持");
-    return true;
-  }
-
-  return enableIptablesChain(cfg, "ip6tables", "ADGUARD_REDIRECT_DNS6", true);
-}
-
-void disableIpv6Iptables(const Config& cfg) {
-  if (!checkIpv6NatSupport()) {
-    logMsg(cfg, "IPv6 NAT is not supported, skipping IPv6 DNS hijack cleanup",
-           "IPv6 NAT 不支持，跳过 IPv6 DNS 劫持清理");
-    return;
-  }
-
-  disableIptablesChain(cfg, "ip6tables", "ADGUARD_REDIRECT_DNS6");
-}
-
 // ---------------------------------------------------------------- ipv6 block chain
 
 bool addBlockIpv6Dns(const Config& cfg) {
@@ -319,30 +299,30 @@ void delBlockIpv6Dns(const Config& cfg) {
 
 int cmdIptables(const Config& cfg, bool enable) {
   if (enable) {
-    logMsg(cfg, "Enabling iptables and ipv6 DNS blocking if configured",
-           "启用 iptables 和 ipv6 DNS 阻断（如果已配置）");
+    logMsg(cfg, "Enabling DNS redirect rules", "启用 DNS 重定向规则");
 
     if (!enableIptablesChain(cfg, "iptables", "ADGUARD_REDIRECT_DNS", false)) {
       return 1;
     }
 
-    if (cfg.block_ipv6_dns) {
-      logMsg(cfg, "IPv6 DNS mode: block (REJECT IPv6 DNS traffic)",
-             "IPv6 DNS 模式: block (拒绝 IPv6 DNS 流量)");
-      if (!addBlockIpv6Dns(cfg)) return 1;
+    if (checkIpv6NatSupport()) {
+      logMsg(cfg, "IPv6 NAT supported: redirecting IPv6 DNS to the core",
+             "IPv6 NAT 可用：将 IPv6 DNS 重定向到核心");
+      if (!enableIptablesChain(cfg, "ip6tables", "ADGUARD_REDIRECT_DNS6", false)) return 1;
     } else {
-      logMsg(cfg, "IPv6 DNS mode: hijack (NAT REDIRECT to AdGuard Home)",
-             "IPv6 DNS 模式: hijack (劫持 IPv6 到 AdGuard Home)");
-      if (!enableIpv6Iptables(cfg)) return 1;
+      logMsg(cfg, "IPv6 NAT unsupported: blocking IPv6 DNS", "IPv6 NAT 不可用：阻断 IPv6 DNS");
+      if (!addBlockIpv6Dns(cfg)) return 1;
     }
     return 0;
   }
 
-  logMsg(cfg, "Disabling iptables and ipv6 DNS blocking", "禁用 iptables 和 ipv6 DNS 阻断");
+  logMsg(cfg, "Disabling DNS redirect rules", "禁用 DNS 重定向规则");
 
   disableIptablesChain(cfg, "iptables", "ADGUARD_REDIRECT_DNS");
   delBlockIpv6Dns(cfg);
-  disableIpv6Iptables(cfg);
+  if (checkIpv6NatSupport()) {
+    disableIptablesChain(cfg, "ip6tables", "ADGUARD_REDIRECT_DNS6");
+  }
   return 0;
 }
 

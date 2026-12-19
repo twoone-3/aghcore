@@ -11,7 +11,7 @@ AGH Core 是一个面向 Android root 环境的轻量 DNS 过滤转发核心模�
 
 ## 特性
 
-- 本地 UDP/TCP DNS 核心，监听 `127.0.0.1:5591`（可配置）
+- 本地 UDP/TCP DNS 核心，监听 `127.0.0.1:5591` 和 `[::1]:5591`（端口可配置）
 - 支持 UDP/TCP 上游、DoT（TLS 1.2/1.3）和 DoH（HTTP/2，ALPN `h2`，无 HTTP/1.1 回退）
 - `round_robin` 顺序轮询失败切换，`parallel` 并行竞速
 - 支持 `||domain^`、`*glob*`、`@@` 例外、hosts 行、`$important`、`$badfilter`
@@ -19,7 +19,8 @@ AGH Core 是一个面向 Android root 环境的轻量 DNS 过滤转发核心模�
 - 正向缓存、带 SOA 的负缓存和乐观缓存
 - `agh.json` 统一配置，由项目内置 JSON 库解析，`aghctl config` 支持校验和规范化写回
 - 模块管理页提供状态、查询统计、查询/控制/核心日志、配置编辑和规则源管理
-- 通过 iptables 自动重定向系统 DNS，支持按 UID/用户名及地址列表绕过
+- 通过 iptables/ip6tables 自动重定向系统 DNS；支持 IPv6 NAT 时自动转发 IPv6 DNS，否则自动阻断并让热点 DNS 保持可用
+- 支持按 UID/用户名及地址列表绕过
 
 ## 安装
 

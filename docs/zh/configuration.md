@@ -38,8 +38,6 @@
         ]
     },
     "module": {
-        "block_ipv6_dns": true,
-        "bypass_tether_dns": false,
         "enable_iptables": true,
         "ignore_dest_list": [],
         "ignore_src_list": [],
@@ -74,15 +72,15 @@ aghctl config path                       # 输出配置路径
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enable_iptables` | `true` | 启用内置 iptables 重定向；设为 `false` 时只运行核心，需自行把系统/代理 DNS 指向 `127.0.0.1:5591` |
-| `block_ipv6_dns` | `true` | 阻断 IPv6 DNS 请求；设为 `false` 时尝试把 IPv6 DNS 重定向到核心 |
-| `redir_port` | `5591` | DNS 重定向端口（`1..65535`），核心监听在 `127.0.0.1:<redir_port>` |
+| `redir_port` | `5591` | DNS 重定向端口（`1..65535`），核心监听在 `127.0.0.1:<redir_port>` 和 `[::1]:<redir_port>` |
 | `startup_timeout` | `120` | 应用 iptables 前等待 DNS 监听就绪的最长秒数（`1..3600`）；超时会跳过 iptables 以保证联网 |
 | `run_user` / `run_group` | `root` / `net_raw` | 运行核心的用户与用户组；iptables 规则会跳过该用户 |
 | `ignore_dest_list` | `[]` | 绕过 iptables 的目的地址列表 |
 | `ignore_src_list` | `[]` | 绕过 iptables 的源地址列表 |
 | `ignore_uid_list` | `[]` | 绕过 DNS 重定向的 UID 或用户名列表（如 `"1052"`、`"dns_tether"`） |
-| `bypass_tether_dns` | `false` | 放行热点共享 dnsmasq（UID `1052`）直连 IPv6 DNS；仅影响 IPv6 规则 |
 | `timezone` | `Asia/Shanghai` | 传给核心与日志使用的时区 |
+
+IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DNS 与 IPv4 一样转发到核心 `[::1]:<redir_port>`；不支持时自动阻断 IPv6 DNS，让解析器回退到 IPv4。IPv6 转发可用时热点 dnsmasq（UID `1052`）也会进入核心过滤；回退到阻断模式时自动放行 UID `1052` 的 IPv6 DNS，避免热点客户端无法解析。
 
 ## `aghcore`
 

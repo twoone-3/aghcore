@@ -38,12 +38,10 @@
         logContent: $('log-content'),
         fields: {
             'module.enable_iptables': $('conf-enable_iptables'),
-            'module.block_ipv6_dns': $('conf-block_ipv6_dns'),
             'module.redir_port': $('conf-redir_port'),
             'module.run_user': $('conf-run_user'),
             'module.run_group': $('conf-run_group'),
             'module.ignore_uid_list': $('conf-ignore_uid_list'),
-            'module.bypass_tether_dns': $('conf-bypass_tether_dns'),
             'aghcore.upstreams': $('conf-upstreams'),
             'aghcore.upstream_mode': $('conf-upstream_mode'),
             'aghcore.bootstrap': $('conf-bootstrap'),

@@ -38,8 +38,6 @@ Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled
         ]
     },
     "module": {
-        "block_ipv6_dns": true,
-        "bypass_tether_dns": false,
         "enable_iptables": true,
         "ignore_dest_list": [],
         "ignore_src_list": [],
@@ -74,15 +72,15 @@ List fields accept JSON arrays; a space-separated string is also accepted as a C
 | Key | Default | Description |
 | --- | --- | --- |
 | `enable_iptables` | `true` | Enable built-in iptables redirection; when `false`, only the core runs and you must point system/proxy DNS to `127.0.0.1:5591` |
-| `block_ipv6_dns` | `true` | Block IPv6 DNS requests; when `false`, try to redirect IPv6 DNS to the core instead |
-| `redir_port` | `5591` | DNS redirect port (`1..65535`); the core listens on `127.0.0.1:<redir_port>` |
+| `redir_port` | `5591` | DNS redirect port (`1..65535`); the core listens on `127.0.0.1:<redir_port>` and `[::1]:<redir_port>` |
 | `startup_timeout` | `120` | Seconds to wait for the DNS listener before applying iptables (`1..3600`); on timeout iptables is skipped to keep the device online |
 | `run_user` / `run_group` | `root` / `net_raw` | User/group running the core; iptables rules skip this user |
 | `ignore_dest_list` | `[]` | Destination addresses bypassing iptables |
 | `ignore_src_list` | `[]` | Source addresses bypassing iptables |
 | `ignore_uid_list` | `[]` | UIDs or usernames bypassing DNS redirection (e.g. `"1052"`, `"dns_tether"`) |
-| `bypass_tether_dns` | `false` | Let tethering dnsmasq (UID `1052`) reach IPv6 DNS directly; IPv6 rules only |
 | `timezone` | `Asia/Shanghai` | Timezone used by the core and logs |
+
+IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available, IPv6 DNS is forwarded to the core at `[::1]:<redir_port>` like IPv4; otherwise IPv6 DNS is blocked so resolvers fall back to IPv4. When IPv6 forwarding works, the tethering dnsmasq (UID `1052`) is also filtered by the core; in block mode UID `1052` is automatically allowed direct IPv6 DNS so hotspot clients keep resolving.
 
 ## `aghcore`
 

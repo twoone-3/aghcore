@@ -107,7 +107,8 @@ void printUsage(const char* program) {
               "\n"
               "Options:\n"
               "  --config FILE            Read agh.json (CLI options override it)\n"
-              "  --listen ADDR:PORT       Listen address, IPv4 (default 127.0.0.1:5591)\n"
+              "  --listen ADDR:PORT       IPv4 listen address (default 127.0.0.1:5591);\n"
+              "                           [::1]:PORT is enabled on the same port\n"
               "  --rules FILE             Extra rule file, repeatable\n"
               "  --upstream URL           UDP/TCP IP[:PORT], DoT tls://HOST[:PORT], or DoH\n"
               "                           https://HOST[:PORT][/PATH] (repeatable; overrides\n"
@@ -131,8 +132,8 @@ void printUsage(const char* program) {
               "0.0.0.0/127.0.0.1 hosts lines, $important and $badfilter.\n"
               "Behavior: zero_ip blocks A/AAAA with 0.0.0.0 / :: (TTL 10), other types\n"
               "with NODATA; nxdomain blocks with NXDOMAIN; ANY queries are refused.\n"
-              "IPv4 listener only; DNS upstreams support plain UDP/TCP, DoT (TLS 1.2/1.3),\n"
-              "and DoH over HTTP/2 (ALPN h2, no HTTP/1.1 fallback).\n"
+              "IPv4/IPv6 loopback listeners; DNS upstreams are IPv4 and support plain UDP/TCP,\n"
+              "DoT (TLS 1.2/1.3), and DoH over HTTP/2 (ALPN h2, no HTTP/1.1 fallback).\n"
               "TLS certificate verification uses SSL_CERT_DIR or the Android system CA store.\n",
               program);
 }
