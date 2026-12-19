@@ -55,3 +55,4 @@ Outputs: `build/AGHCore_armv8.zip`; ARMv8 only.
 - Versions use `vMAJOR.MINOR.PATCH` (for example `v1.0.0`). Pushing a `v*` tag triggers `.github/workflows/pack.yml` to build and create a GitHub Release.
 - `module/module.prop` `version` must match the tag; `versionCode` is an incrementing integer starting at `100`.
 - Update `module/module.prop`, `update/version.json` and `changelog.md` before a release.
+- Keep `changelog.md` to the current release notes only: the workflow uses it directly as the GitHub Release body. Replace it for each release instead of accumulating old sections; the workflow validates that there is exactly one `## ` section.

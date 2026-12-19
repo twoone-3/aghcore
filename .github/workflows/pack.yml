@@ -28,6 +28,16 @@ jobs:
             exit 1
           fi
 
+      - name: Validate changelog is for the current release only
+        shell: bash
+        run: |
+          set -euo pipefail
+          headings=$(grep -c '^## ' changelog.md || true)
+          if [ "$headings" != "1" ]; then
+            echo "changelog.md must contain exactly one release section (current version), found: ${headings}" >&2
+            exit 1
+          fi
+
       - name: Setup Android NDK
         id: ndk
         uses: nttld/setup-ndk@v1
