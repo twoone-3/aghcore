@@ -1,9 +1,8 @@
 # Changelog
 
-## 20261218
+## 20261219
 
-- Split from AdGuardHomeForRoot as the standalone AGH Core module
-- aghcore-only control flow with no legacy binary, YAML, password UI or variant build
-- Keeps unified `agh.json` configuration parsed by the bundled JSON library, multiple `aghcore.filters` sources and the separated runtime directories
-- Uses its own module ID `aghcore` with module directory `/data/adb/modules/aghcore` and runtime data under `/data/adb/aghcore`
-- Targets ARMv8 only; removed legacy architectures and Portuguese locales
+- Standalone ARMv8 AGH Core module (`aghcore`) with its own runtime directory and unified strict `agh.json` configuration
+- IPv4/IPv6 loopback UDP/TCP listeners and automatic IPv6 DNS handling: redirect IPv6 DNS to the core when IPv6 NAT is available, otherwise block IPv6 DNS
+- Tethering DNS handling: filter hotspot IPv6 queries through the core when IPv6 redirect works, and automatically allow the tethering dnsmasq (UID 1052) in IPv6 block mode
+- Remove manual `block_ipv6_dns` and `bypass_tether_dns` settings
