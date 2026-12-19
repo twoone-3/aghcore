@@ -1,0 +1,53 @@
+# Development and Packaging
+
+[← Back to documentation index](../index.md)
+
+## Repository Layout
+
+```text
+.
+├── module/
+│   ├── agh.json         # default config template
+│   ├── data/filters/    # bundled rule file
+│   ├── webroot/         # module web UI
+│   ├── customize.sh     # installer
+│   ├── service.sh       # boot entry point: aghctl daemon
+│   ├── action.sh        # root manager action button
+│   ├── uninstall.sh     # uninstaller
+│   ├── module.prop      # module metadata (id=aghcore)
+│   └── META-INF/
+├── native/
+│   ├── src/             # aghctl and aghcore C++23 sources
+│   └── third_party/     # mbedtls, nghttp2, json
+├── docs/
+├── update/              # update feed JSONs
+├── pack.sh
+├── xmake.lua
+└── changelog.md
+```
+
+## Build and Package
+
+Requires xmake and the Android NDK (`ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` / `NDK_HOME` or NDK under Android SDK):
+
+```shell
+./pack.sh
+```
+
+Repack existing binaries only:
+
+```shell
+SKIP_NATIVE_BUILD=1 ./pack.sh
+```
+
+Outputs: `build/AGHCore_armv8.zip`; ARMv8 only.
+
+`xmake.lua` builds only the `aghctl` and `aghcore` targets; there is no `AGH_CORE_AGHCORE` macro or `aghctl_aghcore` variant. C++ targets use `-std=c++23 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -static-libstdc++ -s`; mbedtls / nghttp2 use C11.
+
+## Runtime Directories
+
+- `/data/adb/aghcore`: runtime data (`agh.json`, `bin`, `data`, `logs`, `run`, `backups`)
+- `/data/adb/modules/aghcore`: module directory (module ID `aghcore`)
+- Update feed: `update/version.json`
+
+Update `module/module.prop`, `update/version.json` and `changelog.md` before a release.

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="color-scheme" content="light dark">
+    <title>AGH Core</title>
+    <link rel="stylesheet" href="./assets/style.css">
+</head>
+
+<body class="checking">
+
+    <div id="toast-container" class="toast-wrap"></div>
+
+    <header class="app-bar">
+        <h1>AGH Core</h1>
+        <select id="lang-switch" class="lang-select" aria-label="Language">
+            <option value="en">EN</option>
+            <option value="zh">中文</option>
+        </select>
+    </header>
+
+    <main class="page">
+        <section class="status-bar" id="status-container">
+            <span class="dot" aria-hidden="true"></span>
+            <div class="status-copy">
+                <span id="status-text" class="status-text" data-i18n="status.checking">Checking...</span>
+                <span id="pid-badge" class="pid-badge hidden"></span>
+            </div>
+            <button class="btn btn-secondary btn-compact" id="btn-toggle" data-i18n="status.checking" disabled>
+                Checking...
+            </button>
+        </section>
+
+        <pre id="action-output" class="action-output hidden"></pre>
+
+        <nav class="tabs" aria-label="Sections">
+            <button class="nav-item active" data-tab="settings" type="button" data-i18n="tab.settings">
+                Settings
+            </button>
+            <button class="nav-item" data-tab="logs" type="button" data-i18n="tab.logs">
+                Logs
+            </button>
+        </nav>
+
+        <div id="tab-settings" class="tab-content active">
+
+            <section class="card hidden" id="core-stats">
+                <h2 data-i18n="stats.title">Query Statistics</h2>
+                <div class="kv-row">
+                    <span data-i18n="stats.total">Total Queries</span>
+                    <strong id="stat-total">0</strong>
+                </div>
+                <div class="kv-row">
+                    <span data-i18n="stats.blocked">Blocked</span>
+                    <strong id="stat-blocked">0</strong>
+                </div>
+                <div class="kv-row">
+                    <span data-i18n="stats.cached">Cache Hits</span>
+                    <strong id="stat-cached">0</strong>
+                </div>
+                <div class="kv-row">
+                    <span data-i18n="stats.forwarded">Forwarded</span>
+                    <strong id="stat-forwarded">0</strong>
+                </div>
+                <div class="kv-row">
+                    <span data-i18n="stats.failed">Failed</span>
+                    <strong id="stat-failed">0</strong>
+                </div>
+                <div class="kv-row">
+                    <span data-i18n="stats.cache_entries">Cache Entries</span>
+                    <strong id="stat-cache-entries">0</strong>
+                </div>
+            </section>
+
+            <section class="card hidden" id="aghcore-settings">
+                <h2 data-i18n="aghcore.title">aghcore Settings</h2>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.upstreams">DNS Upstreams</span>
+                    <input type="text" class="input" id="conf-upstreams"
+                           placeholder="223.5.5.5:53 1.12.12.12:53"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <span class="desc" data-i18n="aghcore.upstreams_desc">
+                        Space separated upstreams: IP[:port], udp://, tcp://, tls://, or https://
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.upstream_mode">Upstream Mode</span>
+                    <select class="input" id="conf-upstream_mode">
+                        <option value="round_robin">round_robin</option>
+                        <option value="parallel">parallel</option>
+                    </select>
+                    <span class="desc" data-i18n="aghcore.upstream_mode_desc">
+                        round_robin tries upstreams in order; parallel races all upstreams
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.bootstrap">Bootstrap DNS</span>
+                    <input type="text" class="input" id="conf-bootstrap"
+                           placeholder="223.5.5.5:53 119.29.29.29:53"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <span class="desc" data-i18n="aghcore.bootstrap_desc">
+                        Plain IPv4 DNS servers used to resolve DoT/DoH upstream hostnames
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.block_mode">Block Mode</span>
+                    <select class="input" id="conf-block_mode">
+                        <option value="zero_ip">zero_ip</option>
+                        <option value="nxdomain">nxdomain</option>
+                    </select>
+                    <span class="desc" data-i18n="aghcore.block_mode_desc">
+                        zero_ip returns 0.0.0.0 / ::; nxdomain returns NXDOMAIN
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.rules">Extra Rule Files</span>
+                    <input type="text" class="input" id="conf-rules"
+                           placeholder="/data/adb/aghcore/extra-rules.txt"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <span class="desc" data-i18n="aghcore.rules_desc">
+                        Space separated extra rule files; built-in rules are always loaded
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.cache">Cache Entries</span>
+                    <input type="number" class="input" id="conf-cache" placeholder="1024" inputmode="numeric">
+                    <span class="desc" data-i18n="aghcore.cache_desc">
+                        Maximum cached responses; 0 disables the cache
+                    </span>
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.timeout">Upstream Timeout (ms)</span>
+                    <input type="number" class="input" id="conf-timeout" placeholder="5000" inputmode="numeric">
+                    <span class="desc" data-i18n="aghcore.timeout_desc">
+                        Timeout for each upstream attempt in milliseconds
+                    </span>
+                </label>
+
+                <label class="row">
+                    <span>
+                        <span class="row-title" data-i18n="aghcore.cache_optimistic">Optimistic Cache</span>
+                        <small class="desc" data-i18n="aghcore.cache_optimistic_desc">
+                            Serve stale cache and refresh in the background
+                        </small>
+                    </span>
+                    <input type="checkbox" id="conf-cache_optimistic" class="checkbox">
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="aghcore.filter_interval">Default Update Interval (s)</span>
+                    <input type="number" class="input" id="conf-filter_interval"
+                           placeholder="86400" inputmode="numeric">
+                    <span class="desc" data-i18n="aghcore.filter_interval_desc">
+                        Seconds between rule updates; 0 disables automatic updates
+                    </span>
+                </label>
+
+                <div class="field">
+                    <span class="label" data-i18n="aghcore.filters">Rule Update Sources</span>
+                    <div id="filter-list" class="filter-list"></div>
+                    <button type="button" class="btn btn-secondary btn-compact" id="btn-add-filter"
+                            data-i18n="aghcore.filter_add">
+                        Add Source
+                    </button>
+                    <span class="desc" data-i18n="aghcore.filters_desc">
+                        HTTPS sources saved as the aghcore.filters array in agh.json
+                    </span>
+                </div>
+            </section>
+
+            <section class="card">
+                <h2 data-i18n="settings.title">Traffic Redirection</h2>
+
+                <label class="row">
+                    <span>
+                        <span class="row-title" data-i18n="settings.enable_iptables">Enable iptables</span>
+                        <small class="desc" data-i18n="settings.enable_iptables_desc">
+                            Automatically redirect DNS traffic at system level
+                        </small>
+                    </span>
+                    <input type="checkbox" id="conf-enable_iptables" class="checkbox">
+                </label>
+
+                <label class="row">
+                    <span>
+                        <span class="row-title" data-i18n="settings.block_ipv6">Block IPv6 DNS</span>
+                        <small class="desc" data-i18n="settings.block_ipv6_desc">
+                            Prevent DNS bypass via IPv6
+                        </small>
+                    </span>
+                    <input type="checkbox" id="conf-block_ipv6_dns" class="checkbox">
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="settings.redir_port">DNS Redirect Port</span>
+                    <input type="number" class="input" id="conf-redir_port" placeholder="5591" inputmode="numeric">
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="settings.user">Runtime User (UID)</span>
+                    <input type="text" class="input" id="conf-run_user" placeholder="root"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="settings.group">Runtime Group (GID)</span>
+                    <input type="text" class="input" id="conf-run_group" placeholder="net_raw"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                </label>
+
+                <label class="field">
+                    <span class="label" data-i18n="settings.ignore_uid_list">Bypass UIDs</span>
+                    <input type="text" class="input" id="conf-ignore_uid_list"
+                           placeholder="1052 dns_tether"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <span class="desc" data-i18n="settings.ignore_uid_list_desc">
+                        Processes that reach DNS directly, separated by spaces
+                    </span>
+                </label>
+
+                <label class="row">
+                    <span>
+                        <span class="row-title" data-i18n="settings.bypass_tether_dns">Allow Tethering DNS</span>
+                        <small class="desc" data-i18n="settings.bypass_tether_dns_desc">
+                            Let the hotspot resolver reach DNS directly over IPv6
+                        </small>
+                    </span>
+                    <input type="checkbox" id="conf-bypass_tether_dns" class="checkbox">
+                </label>
+
+                <button class="btn btn-primary btn-full" id="btn-save" data-i18n="button.save">
+                    Save &amp; Apply Configuration
+                </button>
+            </section>
+        </div>
+
+        <div id="tab-logs" class="tab-content">
+            <section class="card">
+                <div class="btn-row">
+                    <button class="btn btn-secondary btn-sm active" data-log="core" data-i18n="logs.core">
+                        Core Log
+                    </button>
+                    <button class="btn btn-secondary btn-sm" data-log="query" data-i18n="logs.query">
+                        Query Log
+                    </button>
+                    <button class="btn btn-secondary btn-sm" data-log="control" data-i18n="logs.control">
+                        Control Log
+                    </button>
+                    <button class="btn btn-secondary btn-sm" id="btn-refresh-log" data-i18n="logs.refresh">
+                        Refresh
+                    </button>
+                </div>
+
+                <div id="log-content" data-i18n="logs.waiting">Waiting for logs...</div>
+
+                <div class="btn-row">
+                    <button class="btn btn-secondary btn-sm" id="btn-debug" data-i18n="tools.generate_debug">
+                        Generate Debug Report
+                    </button>
+                    <button class="btn btn-secondary btn-sm" id="btn-open-debug" data-i18n="tools.open_debug">
+                        Open Debug Report
+                    </button>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script src="./assets/locales/en.js"></script>
+    <script src="./assets/locales/zh.js"></script>
+    <script src="./assets/i18n.js"></script>
+    <script src="./assets/index.js"></script>
+
+</body>
+
+</html>

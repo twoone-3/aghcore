@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+
+namespace agh {
+
+// Fixed runtime layout.  These directory roots are intentionally not configurable.
+inline constexpr const char* AGH_DIR = "/data/adb/aghcore";
+inline constexpr const char* BIN_DIR = "/data/adb/aghcore/bin";
+inline constexpr const char* DATA_DIR = "/data/adb/aghcore/data";
+inline constexpr const char* FILTERS_DIR = "/data/adb/aghcore/data/filters";
+inline constexpr const char* LOG_DIR = "/data/adb/aghcore/logs";
+inline constexpr const char* RUN_DIR = "/data/adb/aghcore/run";
+inline constexpr const char* BACKUP_DIR = "/data/adb/aghcore/backups";
+inline constexpr const char* MODULE_DIR = "/data/adb/modules/aghcore";
+
+inline std::string pathJoin(std::string_view dir, std::string_view name) {
+  std::string out;
+  out.reserve(dir.size() + name.size() + 1);
+  out.append(dir);
+  if (out.empty() || out.back() != '/') out.push_back('/');
+  out.append(name);
+  return out;
+}
+
+// Binary versions.
+inline constexpr const char* AGHCTL_VERSION = "1.0.0";
+inline constexpr const char* AGHCORE_VERSION = "0.1.0";
+
+// Configuration defaults.
+inline constexpr const char* DEFAULT_UPSTREAM1 = "https://dns.alidns.com/dns-query";
+inline constexpr const char* DEFAULT_UPSTREAM2 = "https://doh.pub/dns-query";
+inline constexpr const char* DEFAULT_BOOTSTRAP1 = "223.5.5.5:53";
+inline constexpr const char* DEFAULT_BOOTSTRAP2 = "119.29.29.29:53";
+inline constexpr const char* DEFAULT_UPSTREAM_MODE = "round_robin";
+inline constexpr const char* DEFAULT_BLOCK_MODE = "zero_ip";
+inline constexpr const char* DEFAULT_RUN_USER = "root";
+inline constexpr const char* DEFAULT_RUN_GROUP = "net_raw";
+inline constexpr const char* DEFAULT_TIMEZONE = "Asia/Shanghai";
+inline constexpr int DEFAULT_REDIR_PORT = 5591;
+inline constexpr int DEFAULT_STARTUP_TIMEOUT = 120;
+inline constexpr int DEFAULT_CACHE = 1024;
+inline constexpr int DEFAULT_TIMEOUT_MS = 5000;
+inline constexpr int DEFAULT_FILTER_INTERVAL = 86400;
+
+// Configuration bounds.
+inline constexpr int PORT_MIN = 1;
+inline constexpr int PORT_MAX = 65535;
+inline constexpr int REDIR_PORT_MIN = PORT_MIN;
+inline constexpr int REDIR_PORT_MAX = PORT_MAX;
+inline constexpr int STARTUP_TIMEOUT_MIN = 1;
+inline constexpr int STARTUP_TIMEOUT_MAX = 3600;
+inline constexpr int CACHE_MIN = 0;
+inline constexpr int CACHE_MAX = 1000000;
+inline constexpr int TIMEOUT_MIN_MS = 100;
+inline constexpr int TIMEOUT_MAX_MS = 60000;
+inline constexpr int FILTER_INTERVAL_MIN = 0;
+inline constexpr int FILTER_INTERVAL_MAX = 2592000;
+
+// Shared runtime limits.
+inline constexpr int UPSTREAM_BYPASS_SPORT_MIN = 12000;
+inline constexpr int UPSTREAM_BYPASS_SPORT_MAX = 12255;
+inline constexpr size_t MAX_RULE_DOWNLOAD = 4 * 1024 * 1024;
+inline constexpr int FILTER_RETRY_SECONDS = 900;
+inline constexpr size_t MAX_QUERIES = 256;
+inline constexpr size_t MAX_TCP_CONNS = 64;
+inline constexpr int TCP_IDLE_SECONDS = 10;
+inline constexpr size_t MAX_CONTROL_LOG_BYTES = 256 * 1024;
+inline constexpr size_t QUERY_LOG_ROTATE_BYTES = 512 * 1024;
+
+} // namespace agh

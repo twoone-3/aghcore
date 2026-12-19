@@ -1,0 +1,149 @@
+SKIPUNZIP=1
+
+language="zh"
+locale=$(getprop persist.sys.locale || getprop ro.product.locale || getprop persist.sys.language)
+if echo "$locale" | grep -qi "en"; then
+  language="en"
+fi
+
+function info() {
+  [ "$language" = "en" ] && ui_print "$1" || ui_print "$2"
+}
+
+function error() {
+  [ "$language" = "en" ] && abort "$1" || abort "$2"
+}
+
+info "- 🚀 Installing AGH Core for $ARCH" "- 🚀 开始安装 AGH Core for $ARCH"
+
+AGH_DIR="/data/adb/aghcore"
+BIN_DIR="$AGH_DIR/bin"
+CONFIG_FILE="$AGH_DIR/agh.json"
+DATA_DIR="$AGH_DIR/data"
+FILTER_DIR="$DATA_DIR/filters"
+LOG_DIR="$AGH_DIR/logs"
+RUN_DIR="$AGH_DIR/run"
+BACKUP_DIR="$AGH_DIR/backups"
+
+prepare_dirs() {
+  mkdir -p "$BIN_DIR" "$FILTER_DIR" "$LOG_DIR" "$RUN_DIR" "$BACKUP_DIR"
+}
+
+check_arch() {
+  if [ "$ARCH" != "arm64" ]; then
+    error "- ❌ Unsupported architecture: $ARCH (requires arm64/ARMv8)." \
+          "- ❌ 不支持的架构：$ARCH（需要 arm64/ARMv8）。"
+  fi
+}
+
+check_arch
+
+info "- 📦 Extracting module files..." "- 📦 解压模块文件..."
+unzip -o "$ZIPFILE" "action.sh" -d "$MODPATH" >/dev/null 2>&1
+unzip -o "$ZIPFILE" "module.prop" -d "$MODPATH" >/dev/null 2>&1
+unzip -o "$ZIPFILE" "service.sh" -d "$MODPATH" >/dev/null 2>&1
+unzip -o "$ZIPFILE" "uninstall.sh" -d "$MODPATH" >/dev/null 2>&1
+unzip -o "$ZIPFILE" "webroot/*" -d "$MODPATH" >/dev/null 2>&1
+
+extract_binaries() {
+  prepare_dirs
+  unzip -o "$ZIPFILE" "bin/*" -d "$AGH_DIR" >/dev/null 2>&1 || {
+    error "- ❌ Failed to extract binary files" "- ❌ 解压二进制文件失败"
+  }
+}
+
+extract_payload() {
+  prepare_dirs
+  unzip -o "$ZIPFILE" "data/*" -d "$AGH_DIR" >/dev/null 2>&1 || {
+    error "- ❌ Failed to extract data files" "- ❌ 解压数据文件失败"
+  }
+  if [ "$1" = "1" ] && [ -f "$CONFIG_FILE" ]; then
+    return 0
+  fi
+  unzip -p "$ZIPFILE" "agh.json" >"$CONFIG_FILE" 2>/dev/null || {
+    rm -f "$CONFIG_FILE"
+    error "- ❌ Failed to install agh.json" "- ❌ 安装 agh.json 失败"
+  }
+}
+
+extract_keep_config() {
+  info "- 🌈 Keeping old configuration..." "- 🌈 保留原配置..."
+  extract_binaries
+  extract_payload 1
+}
+
+extract_no_config() {
+  info "- 💾 Backing up old configuration into backups/..." "- 💾 正在将旧配置备份到 backups/..."
+  prepare_dirs
+  [ -f "$CONFIG_FILE" ] && mv -f "$CONFIG_FILE" "$BACKUP_DIR/agh.json.bak"
+  extract_binaries
+  extract_payload 0
+}
+
+agh_pids() {
+  local p comm
+  for p in /proc/[0-9]*; do
+    comm=""
+    read -r comm <"$p/comm" 2>/dev/null
+    case "$comm" in
+      aghcore|aghctl) ;;
+      *) continue ;;
+    esac
+    echo "${p#/proc/}"
+  done
+}
+
+stop_processes() {
+  for p in $(agh_pids); do
+    kill "$p" 2>/dev/null
+  done
+  waited=0
+  while [ -n "$(agh_pids)" ] && [ "$waited" -lt 5 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  for p in $(agh_pids); do
+    kill -9 "$p" 2>/dev/null
+  done
+}
+
+if [ -x "$BIN_DIR/aghctl" ]; then
+  info "- ⏹️ Found old version, stopping DNS core and clearing iptables..." "- ⏹️ 发现旧版本，正在停止 DNS 核心并清理 iptables..."
+  "$BIN_DIR/aghctl" stop >/dev/null 2>&1
+fi
+if [ -n "$(agh_pids)" ]; then
+  stop_processes
+fi
+
+if [ -f "$CONFIG_FILE" ]; then
+  info "- 🔄 Do you want to keep the old configuration? (If not, it will be backed up)" "- 🔄 是否保留原来的配置文件？（若不保留则自动备份）"
+  info "- 🔊 (Volume Up = Yes, Volume Down = No, 30s no input = Yes)" "- 🔊 （音量上键 = 是, 音量下键 = 否，30秒无操作 = 是）"
+  START_TIME=$(date +%s)
+  while true; do
+    NOW_TIME=$(date +%s)
+    timeout 1 getevent -lc 1 2>&1 | grep KEY_VOLUME >"$TMPDIR/events"
+    if [ $((NOW_TIME - START_TIME)) -gt 29 ]; then
+      info "- ⏰ No input detected after 30 seconds, defaulting to keep old configuration." "- ⏰ 30秒无输入，默认保留原配置。"
+      extract_keep_config
+      break
+    elif $(cat $TMPDIR/events | grep -q KEY_VOLUMEUP); then
+      extract_keep_config
+      break
+    elif $(cat $TMPDIR/events | grep -q KEY_VOLUMEDOWN); then
+      extract_no_config
+      break
+    fi
+  done
+else
+  info "- 📦 First time installation, extracting files..." "- 📦 第一次安装，正在解压文件..."
+  extract_binaries
+  extract_payload 0
+fi
+
+info "- 🔐 Setting permissions..." "- 🔐 设置权限..."
+chmod +x "$BIN_DIR/aghctl" "$BIN_DIR/aghcore"
+[ -f "$CONFIG_FILE" ] && chmod 0644 "$CONFIG_FILE"
+chown root:net_raw "$BIN_DIR/aghcore" 2>/dev/null || true
+chmod +x "$MODPATH"/*.sh
+
+info "- 🎉 Installation completed, please reboot." "- 🎉 安装完成，请重启设备。"

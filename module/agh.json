@@ -1,0 +1,41 @@
+{
+    "aghcore": {
+        "block_mode": "zero_ip",
+        "bootstrap": [
+            "223.5.5.5:53",
+            "119.29.29.29:53"
+        ],
+        "cache": 1024,
+        "cache_optimistic": true,
+        "filter_interval": 86400,
+        "filters": [
+            {
+                "enabled": true,
+                "interval": 0,
+                "name": "awavenue",
+                "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt"
+            }
+        ],
+        "rules": [],
+        "timeout": 5000,
+        "upstream_mode": "round_robin",
+        "upstreams": [
+            "https://dns.alidns.com/dns-query",
+            "https://doh.pub/dns-query"
+        ]
+    },
+    "module": {
+        "block_ipv6_dns": true,
+        "bypass_tether_dns": false,
+        "enable_iptables": true,
+        "ignore_dest_list": [],
+        "ignore_src_list": [],
+        "ignore_uid_list": [],
+        "redir_port": 5591,
+        "run_group": "net_raw",
+        "run_user": "root",
+        "startup_timeout": 120,
+        "timezone": "Asia/Shanghai"
+    },
+    "schema_version": 1
+}

@@ -1,0 +1,412 @@
+(function () {
+    let It = null, rr = 0;
+    const ii = "/data/adb/aghcore";
+    const debugLogPath = ii + "/logs/debug-report.txt";
+    const aghctl = ii + "/bin/aghctl";
+
+    if (typeof ksu < "u" && typeof ksu.exec == "function") { It = ksu; }
+    else if (typeof ap < "u" && typeof ap.exec == "function") { It = ap; }
+
+    function exec(cmd, env) {
+        return new Promise((resolve) => {
+            if (!It) { resolve({ e: -1, s: "", r: "" }); return; }
+            const cb = "_mc" + rr++;
+            window[cb] = (code, out, err) => {
+                delete window[cb];
+                resolve({
+                    e: code || 0,
+                    s: (out || "").replace(/\r/g, ""),
+                    r: (err || "").replace(/\r/g, "")
+                });
+            };
+            It.exec(cmd, env ? JSON.stringify({ env }) : "{}", cb);
+        });
+    }
+
+    const $ = id => document.getElementById(id);
+    const t = (key) => window.i18n?.t(key) || key;
+    let currentStatus = "checking";
+    let actionBusy = false;
+    let refreshBusy = false;
+    let currentTab = "settings";
+    const elements = {
+        statusText: $('status-text'),
+        statusContainer: $('status-container'),
+        pidBadge: $('pid-badge'),
+        toggle: $('btn-toggle'),
+        actionOutput: $('action-output'),
+        logContent: $('log-content'),
+        fields: {
+            'module.enable_iptables': $('conf-enable_iptables'),
+            'module.block_ipv6_dns': $('conf-block_ipv6_dns'),
+            'module.redir_port': $('conf-redir_port'),
+            'module.run_user': $('conf-run_user'),
+            'module.run_group': $('conf-run_group'),
+            'module.ignore_uid_list': $('conf-ignore_uid_list'),
+            'module.bypass_tether_dns': $('conf-bypass_tether_dns'),
+            'aghcore.upstreams': $('conf-upstreams'),
+            'aghcore.upstream_mode': $('conf-upstream_mode'),
+            'aghcore.bootstrap': $('conf-bootstrap'),
+            'aghcore.block_mode': $('conf-block_mode'),
+            'aghcore.rules': $('conf-rules'),
+            'aghcore.cache': $('conf-cache'),
+            'aghcore.timeout': $('conf-timeout'),
+            'aghcore.cache_optimistic': $('conf-cache_optimistic'),
+            'aghcore.filter_interval': $('conf-filter_interval')
+        },
+        filterList: $('filter-list'),
+        addFilter: $('btn-add-filter'),
+        statsCard: $('core-stats'),
+        aghcoreCard: $('aghcore-settings'),
+        queryLogButton: document.querySelector('[data-log="query"]')
+    };
+
+    function getConfigValue(conf, path) {
+        return path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), conf);
+    }
+
+    function filterRow(filter) {
+        const row = document.createElement('div');
+        row.className = 'filter-row';
+
+        const enabled = document.createElement('input');
+        enabled.type = 'checkbox';
+        enabled.className = 'checkbox';
+        enabled.dataset.role = 'enabled';
+        enabled.checked = filter.enabled !== false;
+        enabled.title = t('aghcore.filter_enabled');
+
+        const name = document.createElement('input');
+        name.type = 'text';
+        name.className = 'input';
+        name.dataset.role = 'name';
+        name.placeholder = t('aghcore.filter_name');
+        name.spellcheck = false;
+        name.value = filter.name || '';
+
+        const url = document.createElement('input');
+        url.type = 'text';
+        url.className = 'input';
+        url.dataset.role = 'url';
+        url.placeholder = t('aghcore.filter_url');
+        url.spellcheck = false;
+        url.value = filter.url || '';
+
+        const interval = document.createElement('input');
+        interval.type = 'number';
+        interval.className = 'input';
+        interval.dataset.role = 'interval';
+        interval.placeholder = t('aghcore.filter_interval');
+        interval.min = '0';
+        interval.value = filter.interval > 0 ? String(filter.interval) : '';
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn btn-secondary btn-compact';
+        remove.textContent = '×';
+        remove.title = t('aghcore.filter_remove');
+        remove.onclick = () => row.remove();
+
+        row.append(enabled, name, url, interval, remove);
+        return row;
+    }
+
+    function renderFilters(filters) {
+        if (!elements.filterList) return;
+        elements.filterList.replaceChildren();
+        for (const filter of filters || []) elements.filterList.appendChild(filterRow(filter));
+    }
+
+    function collectFilters() {
+        if (!elements.filterList) return [];
+        const filters = [];
+        for (const row of elements.filterList.children) {
+            const enabled = row.querySelector('[data-role="enabled"]').checked;
+            const name = row.querySelector('[data-role="name"]').value.trim();
+            const url = row.querySelector('[data-role="url"]').value.trim();
+            const intervalText = row.querySelector('[data-role="interval"]').value.trim();
+            const interval = intervalText ? Number(intervalText) : 0;
+            filters.push({ name, url, enabled, interval });
+        }
+        return filters;
+    }
+
+    function filtersJson(filters) {
+        return JSON.stringify(filters.map(filter => ({
+            name: filter.name,
+            url: filter.url,
+            enabled: filter.enabled !== false,
+            interval: Math.max(0, Math.trunc(Number(filter.interval) || 0))
+        })));
+    }
+
+    if (elements.addFilter) {
+        elements.addFilter.onclick = () => {
+            elements.filterList.appendChild(filterRow({ name: '', url: '', enabled: true, interval: 0 }));
+        };
+    }
+
+    function updateAghcoreView(data) {
+        const isAghcore = data.core === 'aghcore';
+        if (elements.aghcoreCard) elements.aghcoreCard.classList.toggle('hidden', !isAghcore);
+        if (elements.queryLogButton) elements.queryLogButton.classList.toggle('hidden', !isAghcore);
+
+        const card = elements.statsCard;
+        if (!card) return;
+        const stats = data.stats;
+        if (isAghcore && stats && typeof stats === 'object') {
+            card.classList.remove('hidden');
+            $('stat-total').textContent = stats.total ?? 0;
+            $('stat-blocked').textContent = stats.blocked ?? 0;
+            $('stat-cached').textContent = stats.cached ?? 0;
+            $('stat-forwarded').textContent = stats.forwarded ?? 0;
+            $('stat-failed').textContent = stats.failed ?? 0;
+            $('stat-cache-entries').textContent = stats.cache_entries ?? 0;
+        } else {
+            card.classList.add('hidden');
+        }
+    }
+
+    function showToast(msg) {
+        const t = document.createElement('div');
+        t.className = 'toast';
+        t.textContent = msg;
+        $('toast-container').appendChild(t);
+        setTimeout(() => t.remove(), 3000);
+    }
+
+    // Quote one argument for the root shell used by ksu.exec / ap.exec.
+    function shQuote(value) {
+        return "'" + String(value).replace(/'/g, "'\\''") + "'";
+    }
+
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, (ch) => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        })[ch]);
+    }
+
+    function setToggleState(isRunning) {
+        const b = elements.toggle;
+        b.classList.remove('btn-secondary');
+        b.classList.toggle('btn-primary', !isRunning);
+        b.classList.toggle('btn-danger', isRunning);
+        b.textContent = t(isRunning ? 'button.stop' : 'button.start');
+        b.disabled = actionBusy;
+    }
+
+    function showActionOutput(text) {
+        const box = elements.actionOutput;
+        box.classList.remove('hidden');
+        box.textContent = text;
+        box.scrollTop = box.scrollHeight;
+    }
+
+    async function refresh() {
+        if (refreshBusy || actionBusy) return;
+        refreshBusy = true;
+        try {
+            const res = await exec(
+                window._loaded
+                    ? `${aghctl} status --json --brief 2>/dev/null`
+                    : `${aghctl} status --json 2>/dev/null`
+            );
+            let data = null;
+            try {
+                data = JSON.parse((res.s || "").trim() || "{}");
+            } catch (err) {
+                data = null;
+            }
+
+            // aghctl missing or output broken: keep the UI in a safe state.
+            if (!data || typeof data.running !== "boolean") {
+                window._loaded = false;
+                currentStatus = "stopped";
+                document.body.className = "stopped";
+                elements.statusText.textContent = t("status.stopped");
+                elements.pidBadge.classList.add("hidden");
+                setToggleState(false);
+                return;
+            }
+
+            const isRunning = data.running;
+            currentStatus = isRunning ? "running" : "stopped";
+            document.body.className = currentStatus;
+            elements.statusText.textContent = t(`status.${currentStatus}`);
+            if (isRunning) {
+                elements.pidBadge.textContent = "PID: " + data.pid;
+                elements.pidBadge.classList.remove("hidden");
+            } else {
+                elements.pidBadge.classList.add("hidden");
+            }
+
+            if (!window._loaded) {
+                const conf = data.config || {};
+                for (let k in elements.fields) {
+                    const el = elements.fields[k];
+                    const value = getConfigValue(conf, k);
+                    if (el.type === 'checkbox') {
+                        el.checked = value === true;
+                    } else if (Array.isArray(value)) {
+                        el.value = value.join(' ');
+                    } else {
+                        el.value = value == null ? "" : String(value);
+                    }
+                }
+                renderFilters((conf.aghcore && conf.aghcore.filters) || []);
+                window._loaded = true;
+            }
+
+            updateAghcoreView(data);
+            setToggleState(isRunning);
+        } finally {
+            refreshBusy = false;
+        }
+    }
+
+    async function runAction(action) {
+        if (actionBusy) return;
+        actionBusy = true;
+
+        const label = t(action === 'start' ? 'button.starting' : 'button.stopping');
+        const header = `$ aghctl ${action}`;
+        elements.toggle.disabled = true;
+        elements.toggle.textContent = label;
+        elements.statusText.textContent = label;
+        showActionOutput(header + "\n");
+
+        try {
+            const res = await exec(`${aghctl} ${action}`);
+            let out = (res.s + res.r).trim();
+            if (!out) out = t('action.no_output');
+            if (res.e !== 0) {
+                out = `[${t('action.exit_code')} ${res.e}]\n` + out;
+                showToast(t('action.failed'));
+            }
+            showActionOutput(header + "\n" + out);
+        } finally {
+            actionBusy = false;
+            await refresh();
+            setToggleState(currentStatus === 'running');
+        }
+    }
+
+    elements.toggle.onclick = () => {
+        runAction(currentStatus === 'running' ? 'stop' : 'start');
+    };
+
+    $('btn-save').onclick = async () => {
+        const commands = [];
+        for (let k in elements.fields) {
+            const el = elements.fields[k];
+            if (el.closest('.hidden')) continue;
+            const value = el.type === 'checkbox'
+                ? (el.checked ? 'true' : 'false')
+                : String(el.value);
+            commands.push(`${aghctl} config set ${k} ${shQuote(value)}`);
+        }
+        if (elements.filterList && !elements.filterList.closest('.hidden')) {
+            commands.push(`${aghctl} config set aghcore.filters ${shQuote(filtersJson(collectFilters()))}`);
+        }
+
+        // aghctl validates values and rewrites agh.json atomically.
+        const res = await exec(commands.join(' && '));
+        showToast(res.e === 0 ? t("toast.saved") : t("toast.save_failed"));
+    };
+
+
+    document.querySelectorAll('[data-tab]').forEach(b => {
+        b.onclick = () => {
+            const tab = b.dataset.tab;
+            currentTab = tab;
+
+            document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+            document.querySelectorAll(`[data-tab="${tab}"]`).forEach(el => el.classList.add('active'));
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+            $('tab-' + tab).classList.add('active');
+
+
+            if (tab === 'logs') loadLog();
+        };
+    });
+
+    let logType = 'core';
+    async function loadLog() {
+        elements.logContent.textContent = t("toast.loading");
+        const res = await exec(`${aghctl} logs ${logType} 100 2>/dev/null`);
+        if (!res.s) {
+            elements.logContent.textContent = t("toast.no_logs");
+            return;
+        }
+
+        // Apply simple highlighting
+        const lines = res.s.split('\n').map(line => {
+            if (!line.trim()) return "";
+            // Escape log text first; the highlight spans below are ours.
+            line = escapeHtml(line);
+            // Highlight Timestamps
+            line = line.replace(/^(\d{4}[-/]\d{2}[-/]\d{2}\s\d{2}:\d{2}:\d{2}(\.\d+)?)/, '<span style="color:#888">$1</span>');
+            // Highlight Levels
+            line = line.replace(/\[(info|INFO|debug|DEBUG)\]/, '[<span style="color:#4CAF50">$1</span>]');
+            line = line.replace(/\[(warn|WARN|warning|WARNING)\]/, '[<span style="color:#FFC107">$1</span>]');
+            line = line.replace(/\[(error|ERROR|fatal|FATAL)\]/, '[<span style="color:#F44336">$1</span>]');
+            // Status icons in the control log
+            line = line.replace(/(🟢|🔴|🧹|LOG)/g, '<span style="filter:drop-shadow(0 0 2px rgba(255,255,255,0.3))">$1</span>');
+            return `<div>${line}</div>`;
+        });
+
+        elements.logContent.innerHTML = lines.join('');
+        elements.logContent.scrollTop = elements.logContent.scrollHeight;
+    }
+
+    document.querySelectorAll('[data-log]').forEach(b => {
+        b.onclick = () => {
+            document.querySelectorAll('[data-log]').forEach(el => el.classList.remove('active'));
+            b.classList.add('active');
+            logType = b.dataset.log;
+            loadLog();
+        };
+    });
+
+    $('btn-refresh-log').onclick = loadLog;
+
+    $('btn-debug').onclick = async () => {
+        showToast(t("toast.generating"));
+        await exec(`${aghctl} debug 2>/dev/null`);
+        showToast(`${t("toast.generated")} ${debugLogPath}`);
+    };
+
+    $('btn-open-debug').onclick = async () => {
+        // Use system action to open the file instead of internal viewer
+        await exec(`am start -a android.intent.action.VIEW -d "file://${debugLogPath}" -t "text/plain" || am start -a android.intent.action.VIEW -d "content://com.android.externalstorage.documents/document/primary%3A${debugLogPath.replace(/^\/data\/adb\//, 'adb/')}" -t "text/plain"`);
+        showToast(t("toast.opening_file"));
+    };
+
+    document.addEventListener("languageChanged", () => {
+        if (currentStatus === "running" || currentStatus === "stopped") {
+            elements.statusText.textContent = t(`status.${currentStatus}`);
+            if (!actionBusy) setToggleState(currentStatus === "running");
+        }
+
+        if (elements.logContent.textContent === t("toast.no_logs")) {
+            elements.logContent.textContent = t("logs.waiting");
+        }
+    });
+
+    if (It) {
+        // 先让页面完成首帧渲染，再去跑 root 命令
+        setTimeout(refresh, 0);
+        setInterval(() => {
+            if (!document.hidden) refresh();
+        }, 5000);
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) refresh();
+        });
+    } else {
+        elements.statusText.textContent = t("toast.open_manager");
+    }
+})();
