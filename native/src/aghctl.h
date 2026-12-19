@@ -21,6 +21,8 @@ int cmdLogs(const Config& cfg, int log_type, int lines);
 int cmdDebug(const Config& cfg);
 int cmdDaemon(const Config& cfg);
 int cmdConfig(const Config& cfg, int argc, char** argv);
+int cmdHistory(const Config& cfg, int argc, char** argv);
+int cmdRule(const Config& cfg, int argc, char** argv);
 int cmdVersion();
 
 } // namespace agh

@@ -39,6 +39,9 @@
             <button class="nav-item active" data-tab="settings" type="button" data-i18n="tab.settings">
                 Settings
             </button>
+            <button class="nav-item" data-tab="history" type="button" data-i18n="tab.history">
+                History
+            </button>
             <button class="nav-item" data-tab="logs" type="button" data-i18n="tab.logs">
                 Logs
             </button>
@@ -79,11 +82,11 @@
 
                 <label class="field">
                     <span class="label" data-i18n="aghcore.upstreams">DNS Upstreams</span>
-                    <input type="text" class="input" id="conf-upstreams"
-                           placeholder="223.5.5.5:53 1.12.12.12:53"
-                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <textarea class="input" id="conf-upstreams" rows="5"
+                              placeholder="https://dns.alidns.com/dns-query&#10;https://doh.pub/dns-query"
+                              autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
                     <span class="desc" data-i18n="aghcore.upstreams_desc">
-                        Space separated upstreams: IP[:port], udp://, tcp://, tls://, or https://
+                        One upstream per line: IP[:port], udp://, tcp://, tls://, or https://
                     </span>
                 </label>
 
@@ -100,11 +103,11 @@
 
                 <label class="field">
                     <span class="label" data-i18n="aghcore.bootstrap">Bootstrap DNS</span>
-                    <input type="text" class="input" id="conf-bootstrap"
-                           placeholder="223.5.5.5:53 119.29.29.29:53"
-                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                    <textarea class="input" id="conf-bootstrap" rows="3"
+                              placeholder="223.5.5.5:53&#10;119.29.29.29:53"
+                              autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
                     <span class="desc" data-i18n="aghcore.bootstrap_desc">
-                        Plain IPv4 DNS servers used to resolve DoT/DoH upstream hostnames
+                        One server per line; plain IPv4 DNS servers used to resolve DoT/DoH upstream hostnames
                     </span>
                 </label>
 
@@ -220,6 +223,93 @@
                 <button class="btn btn-primary btn-full" id="btn-save" data-i18n="button.save">
                     Save &amp; Apply Configuration
                 </button>
+            </section>
+        </div>
+
+        <div id="tab-history" class="tab-content">
+            <section class="card">
+                <h2 data-i18n="history.title">Request History</h2>
+
+                <label class="field">
+                    <span class="label" data-i18n="history.search">Search</span>
+                    <input type="text" class="input" id="history-search"
+                           data-i18n-placeholder="history.search_placeholder"
+                           placeholder="domain, client, rule"
+                           autocapitalize="off" autocomplete="off" spellcheck="false">
+                </label>
+
+                <div class="history-filters">
+                    <label class="field">
+                        <span class="label" data-i18n="history.status">Status</span>
+                        <select class="input" id="history-status">
+                            <option value="" data-i18n="history.all">All</option>
+                            <option value="blocked" data-i18n="history.blocked">Blocked</option>
+                            <option value="allowed" data-i18n="history.allowed">Allowed</option>
+                            <option value="refused" data-i18n="history.refused">Refused</option>
+                            <option value="failed" data-i18n="history.failed">Failed</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span class="label" data-i18n="history.type">Type</span>
+                        <select class="input" id="history-type">
+                            <option value="" data-i18n="history.all">All</option>
+                            <option value="A">A</option>
+                            <option value="AAAA">AAAA</option>
+                            <option value="HTTPS">HTTPS</option>
+                            <option value="CNAME">CNAME</option>
+                            <option value="TXT">TXT</option>
+                            <option value="MX">MX</option>
+                            <option value="SRV">SRV</option>
+                            <option value="PTR">PTR</option>
+                            <option value="OTHER">OTHER</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div class="btn-row">
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-history-search"
+                            data-i18n="history.search_btn">
+                        Search
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-history-refresh"
+                            data-i18n="history.refresh">
+                        Refresh
+                    </button>
+                </div>
+
+                <div id="history-summary" class="desc"></div>
+
+                <div class="history-table-wrap">
+                    <table class="history-table">
+                        <thead>
+                            <tr>
+                                <th data-i18n="history.time">Time</th>
+                                <th data-i18n="history.qname">Domain</th>
+                                <th data-i18n="history.qtype">Type</th>
+                                <th data-i18n="history.client">Client</th>
+                                <th data-i18n="history.status_label">Status</th>
+                                <th data-i18n="history.rule">Matched Rule</th>
+                                <th data-i18n="history.upstream">Upstream</th>
+                                <th data-i18n="history.duration">Duration</th>
+                            </tr>
+                        </thead>
+                        <tbody id="history-list"></tbody>
+                    </table>
+                </div>
+
+                <div id="history-detail" class="history-detail hidden"></div>
+
+                <div class="btn-row history-pager">
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-history-prev"
+                            data-i18n="history.prev">
+                        Previous
+                    </button>
+                    <span id="history-page" class="desc"></span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-history-next"
+                            data-i18n="history.next">
+                        Next
+                    </button>
+                </div>
             </section>
         </div>
 

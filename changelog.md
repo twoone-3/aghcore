@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.0
+
+- Structured JSONL query history with matched rule, rule source, upstream and duration fields (rotated at 2 MiB)
+- `aghctl history` search by text/status/type with offset/limit pagination
+- Web UI "Request History" tab with an AdGuard Home-style clickable table, record details and one-click block/allow actions
+- `aghctl rule add` writes deduplicated user rules to `data/user-rules.txt` and reloads the running core via `SIGHUP`
+- Web UI DNS upstream and bootstrap server editors use multi-line textareas with one server per line
+- Release versioning now uses semantic versions (`v1.0.0`) with `versionCode` starting at `100`
+
 ## 20261219
 
 - Standalone ARMv8 AGH Core module (`aghcore`) with its own runtime directory and unified strict `agh.json` configuration

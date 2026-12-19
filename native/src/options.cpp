@@ -71,6 +71,9 @@ bool optionsFromConfig(const Config& cfg, Options& options, string& error) {
     const string path = options.filters_dir + "/" + source.name + ".txt";
     if (!hasPath(options.rules_paths, path)) options.rules_paths.push_back(path);
   }
+  if (!hasPath(options.rules_paths, USER_RULES_PATH)) {
+    options.rules_paths.push_back(USER_RULES_PATH);
+  }
   options.filter_interval = cfg.filter_interval;
   options.query_log_path = pathJoin(LOG_DIR, "query.log");
   options.stats_path = pathJoin(RUN_DIR, "aghcore-stats.json");
@@ -121,7 +124,7 @@ void printUsage(const char* program) {
               "  --timeout MS             Per-upstream timeout in ms (default 5000)\n"
               "  --cache-optimistic BOOL  Serve stale cache and refresh (default true)\n"
               "  --filter-interval SEC    Rule update interval, 0 disables (default 86400)\n"
-              "  --query-log FILE         Append query log lines to FILE (rotated at 512 KiB)\n"
+              "  --query-log FILE         Append JSONL query history to FILE (rotated at 2 MiB)\n"
               "  --stats FILE             Write JSON runtime statistics to FILE\n"
               "  -v, --verbose            Log queries and responses to stderr\n"
               "  -h, --help               Show this help\n"

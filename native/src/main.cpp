@@ -45,6 +45,9 @@ void usage(const char* program) {
          "  config get [key|--json]    Read agh.json\n"
          "  config set <key> <value>   Update agh.json atomically (dotted key)\n"
          "  config list|path           List keys or print agh.json path\n"
+         "  history [options]          Search query history (JSONL query.log)\n"
+         "  rule add <block|allow> <domain> [--important]\n"
+         "                             Add a user rule and reload the core\n"
          "  version                    Print aghctl version\n"
          "\n"
          "Environment:\n"
@@ -56,7 +59,9 @@ void usage(const char* program) {
          "\n"
          "Examples:\n"
          "  aghctl status --json --brief\n"
-         "  aghctl logs control 50\n",
+         "  aghctl logs control 50\n"
+         "  aghctl history --search example.com --status blocked --json\n"
+         "  aghctl rule add allow example.com\n",
          program);
 }
 
@@ -165,6 +170,14 @@ int main(int argc, char** argv) {
 
   if (strcmp(command, "config") == 0) {
     return agh::cmdConfig(cfg, argc - 2, argv + 2);
+  }
+
+  if (strcmp(command, "history") == 0) {
+    return agh::cmdHistory(cfg, argc - 2, argv + 2);
+  }
+
+  if (strcmp(command, "rule") == 0) {
+    return agh::cmdRule(cfg, argc - 2, argv + 2);
   }
 
   usage(argv[0]);

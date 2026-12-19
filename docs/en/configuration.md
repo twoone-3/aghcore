@@ -6,6 +6,10 @@
 
 With KernelSU, APatch or a WebUI-capable Magisk build, open the module's "Manage" page to view status, query statistics, core/control/query logs, edit common settings and manage rule update sources.
 
+The Web UI uses multi-line textareas for "DNS Upstreams" and "Bootstrap DNS": enter one server per line, and saving stores them as arrays in `agh.json`.
+
+The "History" tab searches past DNS requests, filters by blocked/allowed/refused/failed status and query type, and paginates the results. Selecting a record shows the matched rule, rule source, upstream and duration; blocked domains can be allowed and allowed domains can be blocked with one tap. Rules are written to `/data/adb/aghcore/data/user-rules.txt` and the core is reloaded automatically; `$important` is appended when needed to override normal allow rules or important block rules.
+
 ## Configuration File
 
 Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled `json` library. It is strict JSON (comments are not supported). Unknown keys, wrong types, duplicate filter names and out-of-range values fail immediately with the exact key path; `aghctl config set` validates and rewrites the file atomically with 4-space indentation and sorted keys.
@@ -63,6 +67,9 @@ aghctl config set aghcore.rules '[]'     # array uses JSON syntax
 aghctl config set aghcore.filters \
   '[{"name":"awavenue","url":"https://example.com/rules.txt","enabled":true,"interval":3600}]'
 aghctl config path                       # print the config path
+aghctl history --search example.com --status blocked --json
+aghctl rule add allow example.com        # add a user rule and reload the core
+aghctl rule add block example.com --important
 ```
 
 List fields accept JSON arrays; a space-separated string is also accepted as a CLI shorthand (used by the Web UI) and is stored as a JSON array. `aghctl config set` validates and atomically rewrites the whole `agh.json` with canonical indentation and key order. Paths are fixed internal constants and not exposed in config; `AGH_CONFIG` only overrides the `agh.json` path for debugging.
@@ -90,7 +97,7 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 | `upstream_mode` | `round_robin` | `round_robin` tries upstreams in order with failover; `parallel` races all upstreams and takes the fastest valid response |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | Plain IPv4 DNS bootstrap servers for DoT/DoH hostnames, must not be empty |
 | `block_mode` | `zero_ip` | `zero_ip`: A returns `0.0.0.0`, AAAA returns `::` (TTL 10), other types NODATA; `nxdomain`: returns NXDOMAIN |
-| `rules` | `[]` | Extra rule file paths; the built-in `/data/adb/aghcore/data/filters/builtin.txt` is always loaded |
+| `rules` | `[]` | Extra rule file paths; the built-in `/data/adb/aghcore/data/filters/builtin.txt` and user rules at `/data/adb/aghcore/data/user-rules.txt` are always loaded |
 | `cache` | `1024` | Cache entries (`0..1000000`); `0` disables; caches positive answers and NXDOMAIN/NODATA with SOA |
 | `timeout` | `5000` | Per-upstream attempt timeout in milliseconds (`100..60000`) |
 | `cache_optimistic` | `true` | Serve stale entries with TTL 0 for up to 1 hour while refreshing in the background |
@@ -118,7 +125,8 @@ At most one rule download runs at a time; failures retry after `min(interval, 90
 │   └── aghcore
 ├── agh.json                # unified config
 ├── data/
-│   └── filters/            # built-in rule and `aghcore.filters` downloads
+│   ├── filters/            # built-in rule and `aghcore.filters` downloads
+│   └── user-rules.txt      # rules added from the Web UI / `aghctl rule add`
 ├── logs/
 │   ├── core.log / core.log.1
 │   ├── control.log
@@ -136,7 +144,7 @@ Log ownership:
 | --- | --- |
 | `logs/core.log` | Core stdout/stderr: startup failures, upstream/DoH/DoT errors, rule load errors; rotated to `core.log.1` on start |
 | `logs/control.log` | `aghctl` control events: start/stop, iptables, daemon, config messages; truncated above 256 KiB |
-| `logs/query.log` | DNS query records; rotated to `query.log.1` at 512 KiB |
+| `logs/query.log` | DNS request history as JSONL, one record per line (time, client, qname, type, status, action, matched rule and source, upstream, duration); rotated to `query.log.1` at 2 MiB; `aghctl history` searches both the current and rotated files |
 | `logs/debug-report.txt` | On-demand full diagnostic snapshot, overwritten each time |
 | `run/aghcore-stats.json` | Query statistics snapshot read by `aghctl status --json` / Web UI |
 

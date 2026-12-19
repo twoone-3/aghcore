@@ -591,6 +591,95 @@ int cmdConfig(const Config& cfg, int argc, char** argv) {
   return 1;
 }
 
+bool normalizeRuleDomain(const string& input, string& out) {
+  string domain = toLower(trim(input));
+  while (!domain.empty() && domain.back() == '.') domain.pop_back();
+  if (domain.empty() || domain.size() > 253) return false;
+  size_t label_len = 0;
+  for (const unsigned char c : domain) {
+    if (c == '.') {
+      if (label_len == 0 || label_len > 63) return false;
+      label_len = 0;
+      continue;
+    }
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    if (++label_len > 63) return false;
+  }
+  if (label_len == 0) return false;
+  out = domain;
+  return true;
+}
+
+int cmdRule(const Config& cfg, int argc, char** argv) {
+  if (argc < 3 || strcmp(argv[0], "add") != 0) {
+    fprintf(stderr, "usage: aghctl rule add <block|allow> <domain> [--important]\n");
+    return 1;
+  }
+  const string action = toLower(argv[1]);
+  if (action != "block" && action != "allow") {
+    fprintf(stderr, "unknown rule action: %s (expected block or allow)\n", argv[1]);
+    return 1;
+  }
+  string domain;
+  if (!normalizeRuleDomain(argv[2], domain)) {
+    fprintf(stderr, "invalid domain: %s\n", argv[2]);
+    return 1;
+  }
+  bool important = false;
+  for (int i = 3; i < argc; ++i) {
+    if (strcmp(argv[i], "--important") == 0) {
+      important = true;
+    } else {
+      fprintf(stderr, "unknown rule option: %s\n", argv[i]);
+      return 1;
+    }
+  }
+
+  string rule = action == "allow" ? "@@||" : "||";
+  rule += domain;
+  rule += '^';
+  if (important) rule += "$important";
+
+  const string path = USER_RULES_PATH;
+  string content;
+  struct stat st{};
+  if (stat(path.c_str(), &st) == 0) {
+    if (!readFile(path, content)) {
+      fprintf(stderr, "cannot read %s\n", path.c_str());
+      return 1;
+    }
+  }
+
+  size_t pos = 0;
+  while (pos < content.size()) {
+    const size_t end = content.find('\n', pos);
+    const string line = (end == string::npos) ? content.substr(pos) : content.substr(pos, end - pos);
+    pos = (end == string::npos) ? content.size() : end + 1;
+    if (toLower(trim(line)) == rule) {
+      printf("rule already exists: %s\n", rule.c_str());
+      return 0;
+    }
+  }
+
+  if (!mkdirP(DATA_DIR)) {
+    fprintf(stderr, "cannot create %s\n", DATA_DIR);
+    return 1;
+  }
+  if (!content.empty() && content.back() != '\n') content += '\n';
+  content += rule;
+  content += '\n';
+  if (!writeFileAtomic(path, content, 0644)) {
+    fprintf(stderr, "cannot write %s\n", path.c_str());
+    return 1;
+  }
+
+  const vector<int> pids = findAghPids();
+  for (const int pid : pids) kill(pid, SIGHUP);
+  printf("added rule: %s (%s)\n", rule.c_str(), path.c_str());
+  logMsg(cfg, "Added user rule: " + rule, "已添加用户规则: " + rule);
+  return 0;
+}
+
 int cmdVersion() {
   printf("aghctl %s\n", AGHCTL_VERSION);
   return 0;

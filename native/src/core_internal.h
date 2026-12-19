@@ -74,11 +74,24 @@ bool collectCacheInfo(const std::vector<uint8_t>& message, std::vector<TtlField>
 bool responseMatches(const std::vector<uint8_t>& response, uint16_t expected_id,
                      const ParsedQuery& query, bool& truncated);
 
-struct PatternGroup {
-  std::unordered_set<std::string, StringViewHash, StringViewEqual> suffixes;
-  std::vector<std::string> globs;
+struct RuleMatchInfo {
+  bool matched = false;
+  bool blocked = false;
+  bool allow = false;
+  bool important = false;
+  bool glob = false;
+  uint32_t source_index = 0;
+  std::string pattern;
 
-  bool matches(std::string_view qname) const;
+  // Rule text in the supported syntax, e.g. "||example.com^" or "@@||example.com^$important".
+  std::string ruleText() const;
+};
+
+struct PatternGroup {
+  std::unordered_map<std::string, uint32_t, StringViewHash, StringViewEqual> suffixes;
+  std::vector<std::pair<std::string, uint32_t>> globs;
+
+  bool match(std::string_view qname, bool& glob, std::string& pattern, uint32_t& source) const;
 };
 
 struct RuleSet {
@@ -86,10 +99,13 @@ struct RuleSet {
   PatternGroup allow_important;
   PatternGroup block_normal;
   PatternGroup block_important;
+  std::vector<std::string> sources;
   size_t skipped = 0;
 
-  bool matches(std::string_view qname, bool& important) const;
+  bool match(std::string_view qname, RuleMatchInfo& info) const;
   size_t size() const;
+
+  const std::string& sourceName(uint32_t source_index) const;
 };
 
 bool loadRulesFiles(const std::vector<std::string>& paths, RuleSet& rules, std::string& error);

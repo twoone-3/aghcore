@@ -250,7 +250,7 @@
                     if (el.type === 'checkbox') {
                         el.checked = value === true;
                     } else if (Array.isArray(value)) {
-                        el.value = value.join(' ');
+                        el.value = value.join(el.tagName === 'TEXTAREA' ? '\n' : ' ');
                     } else {
                         el.value = value == null ? "" : String(value);
                     }
@@ -329,6 +329,7 @@
 
 
             if (tab === 'logs') loadLog();
+            if (tab === 'history') loadHistory(0);
         };
     });
 
@@ -344,6 +345,18 @@
         // Apply simple highlighting
         const lines = res.s.split('\n').map(line => {
             if (!line.trim()) return "";
+            if (logType === 'query' && line.trim().startsWith('{')) {
+                try {
+                    const record = JSON.parse(line);
+                    const parts = [
+                        record.time, record.status, record.action, record.qtype, record.qname,
+                        record.client, record.rule, record.rule_source, record.upstream, record.detail
+                    ].filter(Boolean);
+                    line = parts.join(' ');
+                } catch (err) {
+                    // Keep non-JSON lines as-is.
+                }
+            }
             // Escape log text first; the highlight spans below are ours.
             line = escapeHtml(line);
             // Highlight Timestamps
@@ -372,6 +385,282 @@
 
     $('btn-refresh-log').onclick = loadLog;
 
+    const historyState = {
+        items: [],
+        total: 0,
+        offset: 0,
+        limit: 50,
+        selectedKey: '',
+        selectedItem: null,
+        busy: false
+    };
+
+    function historyItemKey(item) {
+        return [item.ts, item.client, item.qname, item.qtype, item.action].join('|');
+    }
+
+    function historyCell(text, className) {
+        const cell = document.createElement('td');
+        if (className) cell.className = className;
+        cell.textContent = text === undefined || text === null || text === '' ? '-' : String(text);
+        return cell;
+    }
+
+    function historyMessageRow(text) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 8;
+        cell.className = 'history-empty';
+        cell.textContent = text;
+        row.appendChild(cell);
+        return row;
+    }
+
+    function historyRow(item) {
+        const row = document.createElement('tr');
+        row.className = 'history-row';
+        row.tabIndex = 0;
+        const selected = historyItemKey(item) === historyState.selectedKey;
+        if (selected) row.classList.add('selected');
+        row.setAttribute('aria-selected', selected ? 'true' : 'false');
+
+        row.appendChild(historyCell(item.time, 'history-cell-nowrap history-cell-muted'));
+        row.appendChild(historyCell(item.qname || '<root>', 'history-cell-domain'));
+        row.appendChild(historyCell(item.qtype, 'history-cell-nowrap'));
+        row.appendChild(historyCell(item.client, 'history-cell-mono'));
+
+        const statusCell = document.createElement('td');
+        statusCell.className = 'history-cell-nowrap';
+        const badge = document.createElement('span');
+        badge.className = 'history-badge history-badge-' + (item.status || 'unknown');
+        badge.textContent = t('history.' + (item.status || 'failed'));
+        statusCell.appendChild(badge);
+        if (item.action) {
+            const action = document.createElement('span');
+            action.className = 'history-cell-sub';
+            action.textContent = item.action;
+            statusCell.appendChild(action);
+        }
+        row.appendChild(statusCell);
+
+        const ruleCell = document.createElement('td');
+        if (item.rule) {
+            ruleCell.className = 'history-cell-mono';
+            ruleCell.textContent = item.rule;
+            if (item.rule_source) {
+                const source = document.createElement('span');
+                source.className = 'history-cell-sub';
+                source.textContent = item.rule_source;
+                ruleCell.appendChild(source);
+            }
+        } else {
+            ruleCell.className = 'history-cell-muted';
+            ruleCell.textContent = '-';
+        }
+        row.appendChild(ruleCell);
+
+        row.appendChild(historyCell(item.upstream, item.upstream ? 'history-cell-mono' : 'history-cell-muted'));
+
+        const duration = typeof item.duration_ms === 'number' && item.duration_ms >= 0
+            ? item.duration_ms + ' ms'
+            : '-';
+        row.appendChild(historyCell(duration, 'history-cell-nowrap history-cell-muted'));
+
+        row.onclick = () => selectHistoryItem(item);
+        row.onkeydown = (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                selectHistoryItem(item);
+            }
+        };
+        return row;
+    }
+
+    function renderHistory() {
+        const list = $('history-list');
+        const summary = $('history-summary');
+        const page = $('history-page');
+        if (!list) return;
+        list.replaceChildren();
+
+        const total = historyState.total;
+        const from = total > 0 ? historyState.offset + 1 : 0;
+        const to = Math.min(historyState.offset + historyState.items.length, total);
+        if (summary) {
+            summary.textContent = t('history.summary')
+                .replace('{total}', String(total))
+                .replace('{from}', String(from))
+                .replace('{to}', String(to));
+        }
+        if (page) page.textContent = from + '-' + to + ' / ' + total;
+
+        if (!historyState.items.length) {
+            list.appendChild(historyMessageRow(t('history.empty')));
+        } else {
+            for (const item of historyState.items) list.appendChild(historyRow(item));
+        }
+
+        const prev = $('btn-history-prev');
+        const next = $('btn-history-next');
+        if (prev) prev.disabled = historyState.offset <= 0;
+        if (next) next.disabled = historyState.offset + historyState.limit >= total;
+    }
+
+    function historyField(container, labelKey, value) {
+        if (value === undefined || value === null || value === '') return;
+        const row = document.createElement('div');
+        row.className = 'kv-row history-kv';
+        const label = document.createElement('span');
+        label.textContent = t(labelKey);
+        const strong = document.createElement('strong');
+        strong.textContent = String(value);
+        row.append(label, strong);
+        container.appendChild(row);
+    }
+
+    function renderHistoryDetail(item) {
+        const detail = $('history-detail');
+        if (!detail) return;
+        detail.replaceChildren();
+        if (!item) {
+            detail.classList.add('hidden');
+            return;
+        }
+        detail.classList.remove('hidden');
+
+        const title = document.createElement('div');
+        title.className = 'history-detail-title';
+        title.textContent = item.qname || '<root>';
+        detail.appendChild(title);
+
+        historyField(detail, 'history.time', item.time);
+        historyField(detail, 'history.qname', item.qname);
+        historyField(detail, 'history.qtype', item.qtype);
+        historyField(detail, 'history.status_label', t('history.' + (item.status || 'failed')));
+        historyField(detail, 'history.action', item.action);
+        historyField(detail, 'history.client', item.client);
+        if (item.rule) {
+            historyField(detail, 'history.rule', item.rule);
+            historyField(detail, 'history.rule_source', item.rule_source);
+        }
+        historyField(detail, 'history.upstream', item.upstream);
+        historyField(detail, 'history.detail', item.detail);
+        if (typeof item.duration_ms === 'number' && item.duration_ms >= 0) {
+            historyField(detail, 'history.duration', item.duration_ms + ' ms');
+        }
+
+        if (!item.qname || item.qname === '<root>' || item.status === 'failed' || item.status === 'refused') return;
+
+        const isBlocked = item.status === 'blocked';
+        const isAllowed = item.status === 'allowed';
+        if (!isBlocked && !isAllowed) return;
+
+        const explicitAllow = typeof item.rule === 'string' && item.rule.startsWith('@@');
+        if (isAllowed && explicitAllow && item.rule_important) {
+            const warn = document.createElement('div');
+            warn.className = 'history-note history-note-warn';
+            warn.textContent = t('history.cannot_override');
+            detail.appendChild(warn);
+            return;
+        }
+
+        const kind = isBlocked ? 'allow' : 'block';
+        const important = isBlocked ? item.rule_important === true : explicitAllow;
+        const rule = (kind === 'allow' ? '@@||' : '||') + item.qname + '^' + (important ? '$important' : '');
+
+        const note = document.createElement('div');
+        note.className = 'history-note';
+        note.textContent = t('history.rule_text').replace('{rule}', rule);
+        detail.appendChild(note);
+
+        const actions = document.createElement('div');
+        actions.className = 'btn-row';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = isBlocked ? 'btn btn-primary btn-sm' : 'btn btn-danger btn-sm';
+        button.textContent = t(isBlocked ? 'history.allow_btn' : 'history.block_btn');
+        button.onclick = () => addHistoryRule(kind, item.qname, important, button);
+        actions.appendChild(button);
+        detail.appendChild(actions);
+    }
+
+    function selectHistoryItem(item) {
+        historyState.selectedItem = item;
+        historyState.selectedKey = historyItemKey(item);
+        renderHistory();
+        renderHistoryDetail(item);
+        const detail = $('history-detail');
+        if (detail && detail.scrollIntoView) {
+            detail.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+    }
+
+    async function addHistoryRule(kind, domain, important, button) {
+        if (button) button.disabled = true;
+        const suffix = important ? ' --important' : '';
+        const res = await exec(`${aghctl} rule add ${kind} ${shQuote(domain)}${suffix} 2>&1`);
+        const out = ((res.s || '') + (res.r || '')).trim();
+        showActionOutput(`$ aghctl rule add ${kind} ${domain}${suffix}\n${out || t('action.no_output')}`);
+        showToast(res.e === 0 ? t('toast.rule_added') : t('toast.rule_failed'));
+        if (button && button.isConnected) button.disabled = false;
+        await loadHistory(historyState.offset);
+    }
+
+    async function loadHistory(offset) {
+        if (historyState.busy) return;
+        const list = $('history-list');
+        if (!list) return;
+        historyState.busy = true;
+        const search = $('history-search') ? $('history-search').value.trim() : '';
+        const status = $('history-status') ? $('history-status').value : '';
+        const type = $('history-type') ? $('history-type').value : '';
+        const nextOffset = Math.max(0, Number(offset) || 0);
+        list.replaceChildren(historyMessageRow(t('toast.loading')));
+        try {
+            const res = await exec(
+                `${aghctl} history --json --search ${shQuote(search)} --status ${shQuote(status)}` +
+                ` --type ${shQuote(type)} --offset ${nextOffset} --limit ${historyState.limit} 2>/dev/null`
+            );
+            let data = null;
+            try {
+                data = JSON.parse((res.s || '').trim() || '{}');
+            } catch (err) {
+                data = null;
+            }
+            if (!data || !Array.isArray(data.items)) {
+                historyState.items = [];
+                historyState.total = 0;
+                historyState.offset = nextOffset;
+                renderHistory();
+                return;
+            }
+            historyState.items = data.items;
+            historyState.total = Number(data.total) || 0;
+            historyState.offset = Number(data.offset) || nextOffset;
+            renderHistory();
+            if (historyState.selectedItem) {
+                const fresh = historyState.items.find(it => historyItemKey(it) === historyState.selectedKey);
+                historyState.selectedItem = fresh || null;
+                renderHistoryDetail(fresh || null);
+            }
+        } finally {
+            historyState.busy = false;
+        }
+    }
+
+    if ($('btn-history-search')) $('btn-history-search').onclick = () => loadHistory(0);
+    if ($('btn-history-refresh')) $('btn-history-refresh').onclick = () => loadHistory(historyState.offset);
+    if ($('btn-history-prev')) $('btn-history-prev').onclick = () => loadHistory(Math.max(0, historyState.offset - historyState.limit));
+    if ($('btn-history-next')) $('btn-history-next').onclick = () => loadHistory(historyState.offset + historyState.limit);
+    if ($('history-search')) $('history-search').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            loadHistory(0);
+        }
+    });
+    if ($('history-status')) $('history-status').addEventListener('change', () => loadHistory(0));
+    if ($('history-type')) $('history-type').addEventListener('change', () => loadHistory(0));
+
     $('btn-debug').onclick = async () => {
         showToast(t("toast.generating"));
         await exec(`${aghctl} debug 2>/dev/null`);
@@ -392,6 +681,11 @@
 
         if (elements.logContent.textContent === t("toast.no_logs")) {
             elements.logContent.textContent = t("logs.waiting");
+        }
+
+        if (currentTab === "history") {
+            renderHistory();
+            renderHistoryDetail(historyState.selectedItem);
         }
     });
 

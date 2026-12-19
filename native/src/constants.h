@@ -15,6 +15,7 @@ inline constexpr const char* LOG_DIR = "/data/adb/aghcore/logs";
 inline constexpr const char* RUN_DIR = "/data/adb/aghcore/run";
 inline constexpr const char* BACKUP_DIR = "/data/adb/aghcore/backups";
 inline constexpr const char* MODULE_DIR = "/data/adb/modules/aghcore";
+inline constexpr const char* USER_RULES_PATH = "/data/adb/aghcore/data/user-rules.txt";
 
 inline std::string pathJoin(std::string_view dir, std::string_view name) {
   std::string out;
@@ -27,7 +28,7 @@ inline std::string pathJoin(std::string_view dir, std::string_view name) {
 
 // Binary versions.
 inline constexpr const char* AGHCTL_VERSION = "1.0.0";
-inline constexpr const char* AGHCORE_VERSION = "0.1.0";
+inline constexpr const char* AGHCORE_VERSION = "1.0.0";
 
 // Configuration defaults.
 inline constexpr const char* DEFAULT_UPSTREAM1 = "https://dns.alidns.com/dns-query";
@@ -68,6 +69,6 @@ inline constexpr size_t MAX_QUERIES = 256;
 inline constexpr size_t MAX_TCP_CONNS = 64;
 inline constexpr int TCP_IDLE_SECONDS = 10;
 inline constexpr size_t MAX_CONTROL_LOG_BYTES = 256 * 1024;
-inline constexpr size_t QUERY_LOG_ROTATE_BYTES = 512 * 1024;
+inline constexpr size_t QUERY_LOG_ROTATE_BYTES = 2 * 1024 * 1024;
 
 } // namespace agh

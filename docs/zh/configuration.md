@@ -6,6 +6,10 @@
 
 如果使用 KernelSU、APatch 或支持 WebUI 的 Magisk，可通过模块列表中的“管理”进入页面，查看状态、查询统计、核心/控制/查询日志，编辑常用配置和规则更新源。
 
+WebUI 的“DNS 上游”和“引导 DNS”使用多行文本框，每行填写一个服务器，保存时按行写入 `agh.json` 数组。
+
+“请求历史”页可搜索历史 DNS 请求，按已拦截/已放行/已拒绝/失败状态和查询类型筛选并分页查看。点击记录可查看命中规则、规则来源、上游和耗时；被拦截的域名可一键放行，已放行的域名可一键屏蔽。规则写入 `/data/adb/aghcore/data/user-rules.txt` 并自动重载核心；能覆盖普通放行规则或重要拦截规则时，会自动附加 `$important`。
+
 ## 配置文件
 
 配置位于 `/data/adb/aghcore/agh.json`，由项目内置的 `json` 库解析，格式为严格 JSON（不支持注释）。未知字段、类型错误、重复更新源名称和超范围数值会直接报错并定位到具体键；`aghctl config set` 校验后按 4 空格缩进和键名排序规范化写回。
@@ -63,6 +67,9 @@ aghctl config set aghcore.rules '[]'     # 列表使用 JSON 数组
 aghctl config set aghcore.filters \
   '[{"name":"awavenue","url":"https://example.com/rules.txt","enabled":true,"interval":3600}]'
 aghctl config path                       # 输出配置路径
+aghctl history --search example.com --status blocked --json
+aghctl rule add allow example.com        # 写入用户规则并重载核心
+aghctl rule add block example.com --important
 ```
 
 列表字段接受 JSON 数组；也接受空格分隔字符串作为命令行简写（Web UI 使用这种方式），保存时写回 JSON 数组。`aghctl config set` 校验后原子重写整份 `agh.json`，会规范化缩进和键顺序。路径为固定内部常量，不在配置中暴露；`AGH_CONFIG` 仅用于调试时覆盖 `agh.json` 路径。
@@ -90,7 +97,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | `upstream_mode` | `round_robin` | `round_robin` 顺序轮询失败切换；`parallel` 并发竞速取最快有效响应 |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | 解析 DoT/DoH 上游域名使用的普通 IPv4 DNS 引导服务器，不能为空 |
 | `block_mode` | `zero_ip` | `zero_ip`：A 返回 `0.0.0.0`、AAAA 返回 `::`（TTL 10），其他类型 NODATA；`nxdomain`：返回 NXDOMAIN |
-| `rules` | `[]` | 额外规则文件路径数组；内置规则 `/data/adb/aghcore/data/filters/builtin.txt` 始终加载 |
+| `rules` | `[]` | 额外规则文件路径数组；内置规则 `/data/adb/aghcore/data/filters/builtin.txt` 和用户规则 `/data/adb/aghcore/data/user-rules.txt` 始终加载 |
 | `cache` | `1024` | 缓存条数（`0..1000000`），`0` 关闭；缓存正向响应和带 SOA 的 NXDOMAIN/NODATA |
 | `timeout` | `5000` | 单次上游尝试超时（毫秒，`100..60000`） |
 | `cache_optimistic` | `true` | 缓存过期后 1 小时内可返回 TTL=0 的旧结果并后台刷新 |
@@ -120,7 +127,8 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 │   └── aghcore
 ├── agh.json                # 统一配置
 ├── data/
-│   └── filters/            # 内置规则和各 `aghcore.filters` 下载文件
+│   ├── filters/            # 内置规则和各 `aghcore.filters` 下载文件
+│   └── user-rules.txt      # Web UI / `aghctl rule add` 写入的用户规则
 ├── logs/
 │   ├── core.log / core.log.1
 │   ├── control.log
@@ -138,7 +146,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | --- | --- |
 | `logs/core.log` | 核心进程 stdout/stderr：启动失败、上游/DoH/DoT 错误、规则加载错误；启动时轮转为 `core.log.1` |
 | `logs/control.log` | `aghctl` 控制面事件：启动/停止、iptables、daemon、配置提示；超过 256 KiB 截断 |
-| `logs/query.log` | DNS 查询记录；超过 512 KiB 轮转为 `query.log.1` |
+| `logs/query.log` | DNS 请求历史，JSONL 每行一条记录（时间、客户端、域名、类型、状态、动作、命中规则及来源、上游、耗时）；超过 2 MiB 轮转为 `query.log.1`，`aghctl history` 同时搜索当前与轮转文件 |
 | `logs/debug-report.txt` | 按需生成的完整诊断快照，每次覆盖 |
 | `run/aghcore-stats.json` | 查询统计快照，供 `aghctl status --json` / Web UI 读取 |
 

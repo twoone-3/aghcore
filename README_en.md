@@ -18,7 +18,8 @@ The module ID is `aghcore` and its module directory is `/data/adb/modules/aghcor
 - Multiple rule update sources (`aghcore.filters`) with independent schedules, retries and enable flags
 - Positive cache, SOA-based negative cache and optimistic cache
 - Unified `agh.json` configuration parsed by the bundled JSON library, with validation and canonical writes via `aghctl config`
-- Module web UI with status, statistics, logs, configuration and filter-source management
+- Module web UI with status, statistics, request-history search, one-click block/allow rules, logs, configuration and filter-source management
+- Request history records matched rules and sources, supports filtering by domain/client, status and type; block/allow rules go to a separate user rules file and reload the core immediately
 - Automatic iptables/ip6tables DNS redirection: forwards IPv6 DNS when IPv6 NAT is available, otherwise blocks it while keeping hotspot DNS working
 - Optional UID/username and address bypass lists
 

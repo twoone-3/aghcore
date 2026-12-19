@@ -138,8 +138,22 @@ struct Query {
   size_t next_upstream_count = 0;
   string last_upstream;
   string last_error;
+  string allow_rule;
+  string allow_rule_source;
+  bool allow_rule_important = false;
   vector<Attempt> attempts;
   Clock::time_point started{};
+};
+
+struct QueryLogFields {
+  const char* status = "allowed";
+  const char* action = "UPSTREAM";
+  string rule;
+  string rule_source;
+  bool rule_important = false;
+  string upstream;
+  long long duration_ms = -1;
+  string detail;
 };
 
 struct TcpConn {
@@ -375,47 +389,60 @@ private:
     }
   }
 
-  void writeQueryLog(const ClientAddress& client, const ParsedQuery& query, const char* action,
-                     const string& detail) {
+  void writeQueryLog(const ClientAddress& client, const ParsedQuery& query,
+                     const QueryLogFields& fields) {
     if (query_log_ == nullptr) return;
     if (query_log_bytes_ >= QUERY_LOG_ROTATE_BYTES) rotateQueryLog();
     if (query_log_ == nullptr) return;
 
+    const auto now_system = std::chrono::system_clock::now();
+    const long long ts_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now_system.time_since_epoch())
+            .count();
     const time_t now = std::time(nullptr);
     struct tm local{};
     localtime_r(&now, &local);
     char timestamp[32] = {0};
     std::strftime(timestamp, sizeof timestamp, "%Y-%m-%d %H:%M:%S", &local);
 
-    string line = timestamp;
-    line += ' ';
-    line += clientText(client);
-    line += ' ';
-    line += dnsTypeText(query.qtype);
-    line += ' ';
+    string qname;
     if (query.qname_len == 0) {
-      line += "<root>";
+      qname = "<root>";
     } else {
       for (size_t i = 0; i < query.qname_len; ++i) {
         const unsigned char c = static_cast<unsigned char>(query.qname[i]);
         if (c > 0x20 && c < 0x7F) {
-          line += static_cast<char>(c);
+          qname += static_cast<char>(c);
         } else {
           char escaped[5];
           std::snprintf(escaped, sizeof escaped, "\\x%02x", c);
-          line += escaped;
+          qname += escaped;
         }
       }
     }
-    line += ' ';
-    line += action;
-    if (!detail.empty()) {
-      line += ' ';
-      for (const unsigned char c : detail) {
-        line += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : ' ';
-      }
+
+    string detail = fields.detail;
+    for (char& c : detail) {
+      const unsigned char u = static_cast<unsigned char>(c);
+      if (u < 0x20 || u >= 0x7F) c = ' ';
     }
-    line += '\n';
+
+    string line = "{";
+    line += "\"ts\":" + to_string(ts_ms);
+    line += ",\"time\":\"" + jsonEscape(timestamp) + "\"";
+    line += ",\"client\":\"" + jsonEscape(clientText(client)) + "\"";
+    line += ",\"qname\":\"" + jsonEscape(qname) + "\"";
+    line += ",\"qtype\":\"" + jsonEscape(dnsTypeText(query.qtype)) + "\"";
+    line += ",\"status\":\"" + jsonEscape(fields.status) + "\"";
+    line += ",\"action\":\"" + jsonEscape(fields.action) + "\"";
+    line += ",\"detail\":\"" + jsonEscape(detail) + "\"";
+    line += ",\"rule\":\"" + jsonEscape(fields.rule) + "\"";
+    line += ",\"rule_source\":\"" + jsonEscape(fields.rule_source) + "\"";
+    line += ",\"rule_important\":";
+    line += jsonBool(fields.rule_important);
+    line += ",\"upstream\":\"" + jsonEscape(fields.upstream) + "\"";
+    line += ",\"duration_ms\":" + to_string(fields.duration_ms);
+    line += "}\n";
 
     const size_t written = std::fwrite(line.data(), 1, line.size(), query_log_);
     std::fflush(query_log_);
@@ -423,7 +450,7 @@ private:
   }
 
   void recordQuery(const ClientAddress& client, const ParsedQuery& query, QueryResult result,
-                   const char* action, const string& detail) {
+                   const QueryLogFields& fields) {
     ++stat_total_;
     if (!stats_dirty_) {
       stats_dirty_ = true;
@@ -446,7 +473,7 @@ private:
         ++stat_failed_;
         break;
     }
-    writeQueryLog(client, query, action, detail);
+    writeQueryLog(client, query, fields);
   }
 
   void flushStats(bool force) {
@@ -1015,11 +1042,19 @@ private:
       const auto elapsed =
           std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - query.started)
               .count();
-      string detail = to_string(elapsed) + "ms";
+      QueryLogFields log;
+      log.status = "allowed";
+      log.action = query.allow_rule.empty() ? "UPSTREAM" : "ALLOW";
+      log.rule = query.allow_rule;
+      log.rule_source = query.allow_rule_source;
+      log.rule_important = query.allow_rule_important;
+      log.upstream = query.last_upstream;
+      log.duration_ms = elapsed;
+      log.detail = to_string(elapsed) + "ms";
       if (!query.last_upstream.empty()) {
-        detail = query.last_upstream + " " + detail;
+        log.detail = query.last_upstream + " " + log.detail;
       }
-      recordQuery(query.client_addr, query.parsed, QueryResult::Forwarded, "UPSTREAM", detail);
+      recordQuery(query.client_addr, query.parsed, QueryResult::Forwarded, log);
     }
     finishQueryWithResponse(qid, std::move(response));
   }
@@ -1048,7 +1083,13 @@ private:
     string detail = "SERVFAIL " + to_string(elapsed) + "ms";
     if (!upstream.empty()) detail += " " + upstream + ":";
     detail += " " + error;
-    recordQuery(it->second.client_addr, parsed, QueryResult::Failed, "FAILED", detail);
+    QueryLogFields log;
+    log.status = "failed";
+    log.action = "FAILED";
+    log.detail = detail;
+    log.upstream = upstream;
+    log.duration_ms = elapsed;
+    recordQuery(it->second.client_addr, parsed, QueryResult::Failed, log);
     finishQueryWithResponse(qid, buildServfail(request, parsed));
   }
 
@@ -1136,22 +1177,37 @@ private:
       if (options_.verbose) {
         coreLog("refuse ANY %s", parsed.qname.data());
       }
-      recordQuery(client_addr, parsed, QueryResult::Refused, "REFUSED", "ANY");
+      QueryLogFields log;
+      log.status = "refused";
+      log.action = "REFUSED";
+      log.detail = "ANY";
+      recordQuery(client_addr, parsed, QueryResult::Refused, log);
       replyClient(from_tcp, tcp_fd, client_addr, parsed, buildRefused(request, parsed));
       return;
     }
 
-    bool important_hit = false;
-    if (rules_.matches(parsed.qnameView(), important_hit)) {
+    RuleMatchInfo match;
+    const bool rule_matched = rules_.match(parsed.qnameView(), match);
+    if (rule_matched && match.blocked) {
       if (options_.verbose) {
         coreLog("block %s type %u", parsed.qname.data(), static_cast<unsigned>(parsed.qtype));
       }
-      recordQuery(client_addr, parsed, QueryResult::Blocked, "BLOCK",
-                  important_hit ? "RULE IMPORTANT" : "RULE");
+      QueryLogFields log;
+      log.status = "blocked";
+      log.action = "BLOCK";
+      log.rule = match.ruleText();
+      log.rule_source = rules_.sourceName(match.source_index);
+      log.rule_important = match.important;
+      log.detail = match.important ? "RULE IMPORTANT" : "RULE";
+      recordQuery(client_addr, parsed, QueryResult::Blocked, log);
       replyClient(from_tcp, tcp_fd, client_addr, parsed,
                   buildBlockedResponse(request, parsed, options_.block_mode == "nxdomain"));
       return;
     }
+    const bool explicit_allow = rule_matched && match.allow;
+    const string allow_rule = explicit_allow ? match.ruleText() : string();
+    const string allow_rule_source = explicit_allow ? rules_.sourceName(match.source_index) : string();
+    const bool allow_rule_important = explicit_allow && match.important;
 
     const string_view key_view(reinterpret_cast<const char*>(request.data() + 2),
                                request.size() - 2);
@@ -1163,7 +1219,15 @@ private:
           coreLog("%s %s type %u", stale ? "stale cache hit" : "cache hit", parsed.qname.data(),
                   static_cast<unsigned>(parsed.qtype));
         }
-        recordQuery(client_addr, parsed, QueryResult::Cached, "CACHE", stale ? "STALE" : "HIT");
+        QueryLogFields log;
+        log.status = "allowed";
+        log.action = explicit_allow ? "ALLOW" : "CACHE";
+        log.rule = allow_rule;
+        log.rule_source = allow_rule_source;
+        log.rule_important = allow_rule_important;
+        log.duration_ms = 0;
+        log.detail = stale ? "STALE" : "HIT";
+        recordQuery(client_addr, parsed, QueryResult::Cached, log);
         replyClient(from_tcp, tcp_fd, client_addr, parsed, std::move(cached));
         if (stale) startRefreshQuery(string(key_view), parsed, std::move(request));
         return;
@@ -1171,7 +1235,11 @@ private:
     }
 
     if (queries_.size() >= MAX_QUERIES) {
-      recordQuery(client_addr, parsed, QueryResult::Failed, "FAILED", "BUSY");
+      QueryLogFields log;
+      log.status = "failed";
+      log.action = "FAILED";
+      log.detail = "BUSY";
+      recordQuery(client_addr, parsed, QueryResult::Failed, log);
       replyClient(from_tcp, tcp_fd, client_addr, parsed, buildServfail(request, parsed));
       return;
     }
@@ -1187,6 +1255,9 @@ private:
     query.cache_key = string(key_view);
     query.parallel = options_.upstream_mode == "parallel" && options_.upstreams.size() > 1;
     query.start_upstream = round_robin_++ % options_.upstreams.size();
+    query.allow_rule = allow_rule;
+    query.allow_rule_source = allow_rule_source;
+    query.allow_rule_important = allow_rule_important;
     query.started = Clock::now();
     queries_.emplace(qid, std::move(query));
 

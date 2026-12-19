@@ -30,8 +30,12 @@ aghctl daemon
 aghctl config get [key|--json]
 aghctl config set <dotted.key> <value>
 aghctl config list|path
+aghctl history [--json] [--search TEXT] [--status STATUS] [--type TYPE] [--offset N] [--limit N]
+aghctl rule add <block|allow> <domain> [--important]
 aghctl version
 ```
+
+`aghctl history` searches the JSONL query history in `logs/query.log` and `logs/query.log.1`; each record carries the matched rule and its source, the upstream and the elapsed time. `aghctl rule add` appends a rule to the standalone user rules file `data/user-rules.txt` (always loaded by `aghcore`), deduplicates it, and sends `SIGHUP` to a running core so it reloads immediately. `--important` produces `||domain^$important` or `@@||domain^$important` for overriding lower-priority rules.
 
 `config set` uses dotted keys (`module.redir_port`, `aghcore.upstreams`, `aghcore.filters`, ...), validates the JSON schema, and atomically rewrites `agh.json` in canonical form (sorted keys, 4-space indentation). `AGH_CONFIG` overrides the `agh.json` path; all other paths are fixed constants under `/data/adb/aghcore`.
 
@@ -49,7 +53,8 @@ Runtime layout under `/data/adb/aghcore`:
 bin/        aghctl and aghcore
 agh.json    unified config
 data/       filters/ (bundled rule + downloaded sources)
-logs/       core.log(.1), control.log, query.log(.1), debug-report.txt
+data/       user-rules.txt (rules added from the Web UI / aghctl rule add)
+logs/       core.log(.1), control.log, query.log(.1) (JSONL history), debug-report.txt
 run/        aghd.lock and aghcore-stats.json
 backups/    config and upgrade backups
 ```

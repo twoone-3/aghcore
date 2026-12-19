@@ -58,7 +58,8 @@ target("aghctl")
         path.join(native_dir, "src/runtime.cpp"),
         path.join(native_dir, "src/iptables.cpp"),
         path.join(native_dir, "src/debug.cpp"),
-        path.join(native_dir, "src/daemon.cpp")
+        path.join(native_dir, "src/daemon.cpp"),
+        path.join(native_dir, "src/history.cpp")
     )
     add_deps("json")
     add_defines("_FILE_OFFSET_BITS=64")
