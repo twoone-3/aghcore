@@ -29,6 +29,7 @@ jobs:
           fi
 
       - name: Setup Android NDK
+        id: ndk
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r30
@@ -40,6 +41,9 @@ jobs:
 
       - name: Pack ARMv8 module
         shell: bash
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
         run: bash pack.sh
 
       - name: Create release
