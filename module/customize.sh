@@ -82,6 +82,19 @@ extract_payload() {
   # configured awavenue filter source.
   rm -f "$FILTER_DIR/builtin.txt"
   if [ "$1" = "1" ] && [ -f "$CONFIG_FILE" ]; then
+    # Migrate the old default run_group=net_raw to the dedicated GID.
+    if grep -q '"run_group"[[:space:]]*:[[:space:]]*"net_raw"' "$CONFIG_FILE"; then
+      cfg_tmp="$CONFIG_FILE.tmp"
+      if sed 's/"run_group"[[:space:]]*:[[:space:]]*"net_raw"/"run_group": "65000"/' \
+          "$CONFIG_FILE" >"$cfg_tmp" && [ -s "$cfg_tmp" ]; then
+        mv -f "$cfg_tmp" "$CONFIG_FILE"
+        chmod 0644 "$CONFIG_FILE" 2>/dev/null || true
+        info "- 🔄 Migrated run_group from net_raw to dedicated GID 65000" \
+             "- 🔄 已将 run_group 从 net_raw 迁移为专用 GID 65000"
+      else
+        rm -f "$cfg_tmp"
+      fi
+    fi
     return 0
   fi
   unzip -p "$ZIPFILE" "agh.json" >"$CONFIG_FILE" 2>/dev/null || {
@@ -167,7 +180,6 @@ fi
 info "- 🔐 Setting permissions..." "- 🔐 设置权限..."
 chmod +x "$BIN_DIR/aghctl" "$BIN_DIR/aghcore"
 [ -f "$CONFIG_FILE" ] && chmod 0644 "$CONFIG_FILE"
-chown root:net_raw "$BIN_DIR/aghcore" 2>/dev/null || true
 chmod +x "$MODPATH"/*.sh
 
 info "- 🎉 Installation completed, please reboot." "- 🎉 安装完成，请重启设备。"

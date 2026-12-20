@@ -79,31 +79,11 @@ void addUidBypass(const Config& cfg, const string& command, const string& table,
   }
 }
 
-bool addCoreBypass(const Config& cfg, const string& command, const string& table,
-                   const string& chain, int position) {
-  // aghcore binds its own plain DNS upstream sockets (and bootstrap sockets)
-  // to this source-port range.  Skipping it here prevents port-53 upstream
-  // queries from being redirected back into the local DNS listener.
-  const string range =
-      to_string(UPSTREAM_BYPASS_SPORT_MIN) + ":" + to_string(UPSTREAM_BYPASS_SPORT_MAX);
-  for (const char* protocol : {"udp", "tcp"}) {
-    const vector<string> match = {"-p", protocol, "--sport", range, "-j", "RETURN"};
-    if (ruleExists(command, table, chain, match)) continue;
-    if (!insertRule(command, table, chain, position, match)) {
-      logMsg(cfg,
-             string("Warning: failed to add upstream source-port bypass for ") + protocol + " in " +
-                 chain,
-             string("警告：无法在 ") + chain + " 中添加上游源端口放行规则 (" + protocol + ")");
-      return false;
-    }
-  }
-  return true;
-}
-
 bool addRunBypass(const Config& cfg, const string& command, const string& table,
                   const string& chain, int position) {
-  const vector<string> match = {"-m",          "owner",       "--uid-owner", cfg.run_user,
-                                "--gid-owner", cfg.run_group, "-j",          "RETURN"};
+  // Match aghcore's own sockets by the dedicated runtime GID.  The core runs
+  // with this primary GID, so every socket it creates carries this identity.
+  const vector<string> match = {"-m", "owner", "--gid-owner", cfg.run_group, "-j", "RETURN"};
 
   if (ruleExists(command, table, chain, match)) return true;
   return insertRule(command, table, chain, position, match);
@@ -139,27 +119,22 @@ bool enableIptablesChain(const Config& cfg, const string& command, const string&
   vector<string> list = iptArgs(command);
   list.insert(list.end(), {"-t", table, "-L", chain});
   if (runOk(list)) {
-    logMsg(cfg, chain + " chain already exists", chain + " 链已经存在");
+    logMsg(cfg, chain + " chain already exists, rebuilding rules",
+           chain + " 链已经存在，重新生成规则");
 
-    if (!ensureOutputJump(command, table, chain)) return false;
-    if (!addCoreBypass(cfg, command, table, chain, 1)) return false;
+    vector<string> flush = iptArgs(command);
+    flush.insert(flush.end(), {"-t", table, "-F", chain});
+    if (!runOk(flush)) return false;
+  } else {
+    logMsg(cfg, "Creating " + chain + " chain and adding rules",
+           "创建 " + chain + " 链并添加规则");
 
-    addUidBypass(cfg, command, table, chain, 1, include_tether);
-    return true;
+    vector<string> create = iptArgs(command);
+    create.insert(create.end(), {"-t", table, "-N", chain});
+    if (!runOk(create)) return false;
   }
 
-  logMsg(cfg, "Creating " + chain + " chain and adding rules", "创建 " + chain + " 链并添加规则");
-
-  vector<string> create = iptArgs(command);
-  create.insert(create.end(), {"-t", table, "-N", chain});
-  if (!runOk(create)) return false;
-
-  vector<string> adg = iptArgs(command);
-  adg.insert(adg.end(), {"-t", table, "-A", chain, "-m", "owner", "--uid-owner", cfg.run_user,
-                         "--gid-owner", cfg.run_group, "-j", "RETURN"});
-  if (!runOk(adg)) return false;
-
-  if (!addCoreBypass(cfg, command, table, chain, 1)) return false;
+  if (!addRunBypass(cfg, command, table, chain, 1)) return false;
   addUidBypass(cfg, command, table, chain, 1, include_tether);
 
   for (const string& subnet : cfg.ignore_dest_list) {
@@ -224,21 +199,20 @@ bool addBlockIpv6Dns(const Config& cfg) {
   vector<string> list = iptArgs(command);
   list.insert(list.end(), {"-t", table, "-L", chain});
   if (runOk(list)) {
-    logMsg(cfg, "ADGUARD_BLOCK_DNS chain already exists", "ADGUARD_BLOCK_DNS 链已经存在");
+    logMsg(cfg, "ADGUARD_BLOCK_DNS chain already exists, rebuilding rules",
+           "ADGUARD_BLOCK_DNS 链已经存在，重新生成规则");
 
-    if (!ensureOutputJump(command, table, chain)) return false;
+    vector<string> flush = iptArgs(command);
+    flush.insert(flush.end(), {"-t", table, "-F", chain});
+    if (!runOk(flush)) return false;
+  } else {
+    logMsg(cfg, "Creating ADGUARD_BLOCK_DNS chain and adding rules",
+           "创建 ADGUARD_BLOCK_DNS 链并添加规则");
 
-    if (!addRunBypass(cfg, command, table, chain, 1)) return false;
-    addUidBypass(cfg, command, table, chain, 1, true);
-    return true;
+    vector<string> create = iptArgs(command);
+    create.insert(create.end(), {"-t", table, "-N", chain});
+    if (!runOk(create)) return false;
   }
-
-  logMsg(cfg, "Creating ADGUARD_BLOCK_DNS chain and adding rules",
-         "创建 ADGUARD_BLOCK_DNS 链并添加规则");
-
-  vector<string> create = iptArgs(command);
-  create.insert(create.end(), {"-t", table, "-N", chain});
-  if (!runOk(create)) return false;
 
   if (!addRunBypass(cfg, command, table, chain, 1)) return false;
   addUidBypass(cfg, command, table, chain, 1, true);

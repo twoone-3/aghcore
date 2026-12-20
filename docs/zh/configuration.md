@@ -47,7 +47,7 @@ WebUI 的“DNS 上游”和“引导 DNS”使用多行文本框，每行填写
         "ignore_src_list": [],
         "ignore_uid_list": [],
         "redir_port": 5591,
-        "run_group": "net_raw",
+        "run_group": "65000",
         "run_user": "root",
         "startup_timeout": 120,
         "timezone": "Asia/Shanghai"
@@ -81,7 +81,7 @@ aghctl rule add block example.com --important
 | `enable_iptables` | `true` | 启用内置 iptables 重定向；设为 `false` 时只运行核心，需自行把系统/代理 DNS 指向 `127.0.0.1:5591` |
 | `redir_port` | `5591` | DNS 重定向端口（`1..65535`），核心监听在 `127.0.0.1:<redir_port>` 和 `[::1]:<redir_port>` |
 | `startup_timeout` | `120` | 应用 iptables 前等待 DNS 监听就绪的最长秒数（`1..3600`）；超时会跳过 iptables 以保证联网 |
-| `run_user` / `run_group` | `root` / `net_raw` | 运行核心的用户与用户组；iptables 规则会跳过该用户 |
+| `run_user` / `run_group` | `root` / `65000` | 运行核心的用户与用户组；默认使用专用数字 GID `65000` 作为核心自身流量的 iptables owner 标记，避免借用系统 `net_raw` 组。自定义 GID 时需避开系统/应用已分配范围 |
 | `ignore_dest_list` | `[]` | 绕过 iptables 的目的地址列表 |
 | `ignore_src_list` | `[]` | 绕过 iptables 的源地址列表 |
 | `ignore_uid_list` | `[]` | 绕过 DNS 重定向的 UID 或用户名列表（如 `"1052"`、`"dns_tether"`） |

@@ -30,7 +30,7 @@
         "ignore_src_list": [],
         "ignore_uid_list": [],
         "redir_port": 5591,
-        "run_group": "net_raw",
+        "run_group": "65000",
         "run_user": "root",
         "startup_timeout": 120,
         "timezone": "Asia/Shanghai"
