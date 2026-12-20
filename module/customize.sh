@@ -54,9 +54,29 @@ extract_binaries() {
 
 extract_payload() {
   prepare_dirs
-  unzip -o "$ZIPFILE" "data/*" -d "$AGH_DIR" >/dev/null 2>&1 || {
+  # Bundled rule files are only initial seeds. Never overwrite downloaded
+  # filter files (data/filters/<name>.txt) when upgrading the module.
+  seed_dir="$TMPDIR/aghcore-data"
+  rm -rf "$seed_dir"
+  mkdir -p "$seed_dir"
+  unzip -o "$ZIPFILE" "data/*" -d "$seed_dir" >/dev/null 2>&1 || {
+    rm -rf "$seed_dir"
     error "- ❌ Failed to extract data files" "- ❌ 解压数据文件失败"
   }
+  if [ -d "$seed_dir/data/filters" ]; then
+    for seed in "$seed_dir"/data/filters/*; do
+      [ -f "$seed" ] || continue
+      name="${seed##*/}"
+      if [ ! -f "$FILTER_DIR/$name" ]; then
+        cp -f "$seed" "$FILTER_DIR/$name"
+        touch -t 197001010000 "$FILTER_DIR/$name" 2>/dev/null || true
+      fi
+    done
+  fi
+  rm -rf "$seed_dir"
+  # Remove the legacy always-loaded list; default rules now come from the
+  # configured awavenue filter source.
+  rm -f "$FILTER_DIR/builtin.txt"
   if [ "$1" = "1" ] && [ -f "$CONFIG_FILE" ]; then
     return 0
   fi

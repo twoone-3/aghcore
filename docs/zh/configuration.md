@@ -97,7 +97,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | `upstream_mode` | `round_robin` | `round_robin` 顺序轮询失败切换；`parallel` 并发竞速取最快有效响应 |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | 解析 DoT/DoH 上游域名使用的普通 IPv4 DNS 引导服务器，不能为空 |
 | `block_mode` | `zero_ip` | `zero_ip`：A 返回 `0.0.0.0`、AAAA 返回 `::`（TTL 10），其他类型 NODATA；`nxdomain`：返回 NXDOMAIN |
-| `rules` | `[]` | 额外规则文件路径数组；内置规则 `/data/adb/aghcore/data/filters/builtin.txt` 和用户规则 `/data/adb/aghcore/data/user-rules.txt` 始终加载 |
+| `rules` | `[]` | 额外规则文件路径数组；用户规则 `/data/adb/aghcore/data/user-rules.txt` 始终加载。默认 `awavenue` 更新源首次安装会释放种子文件 `/data/adb/aghcore/data/filters/awavenue.txt`，之后由 `aghcore.filters` 管理和更新 |
 | `cache` | `1024` | 缓存条数（`0..1000000`），`0` 关闭；缓存正向响应和带 SOA 的 NXDOMAIN/NODATA |
 | `timeout` | `5000` | 单次上游尝试超时（毫秒，`100..60000`） |
 | `cache_optimistic` | `true` | 缓存过期后 1 小时内可返回 TTL=0 的旧结果并后台刷新 |
@@ -127,7 +127,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 │   └── aghcore
 ├── agh.json                # 统一配置
 ├── data/
-│   ├── filters/            # 内置规则和各 `aghcore.filters` 下载文件
+│   ├── filters/            # 规则列表文件（默认 awavenue.txt 种子及各 `aghcore.filters` 下载文件）
 │   └── user-rules.txt      # Web UI / `aghctl rule add` 写入的用户规则
 ├── logs/
 │   ├── core.log / core.log.1

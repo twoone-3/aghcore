@@ -52,7 +52,7 @@ Runtime layout under `/data/adb/aghcore`:
 ```text
 bin/        aghctl and aghcore
 agh.json    unified config
-data/       filters/ (bundled rule + downloaded sources)
+data/       filters/ (rule lists and downloaded filter sources)
 data/       user-rules.txt (rules added from the Web UI / aghctl rule add)
 logs/       core.log(.1), control.log, query.log(.1) (JSONL history), debug-report.txt
 run/        aghd.lock and aghcore-stats.json

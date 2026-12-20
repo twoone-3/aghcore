@@ -8,7 +8,7 @@
 .
 ├── module/
 │   ├── agh.json         # default config template
-│   ├── data/filters/    # bundled rule file
+│   ├── data/filters/    # default rule seed file
 │   ├── webroot/         # module web UI
 │   ├── customize.sh     # installer
 │   ├── service.sh       # boot entry point: aghctl daemon

@@ -97,7 +97,7 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 | `upstream_mode` | `round_robin` | `round_robin` tries upstreams in order with failover; `parallel` races all upstreams and takes the fastest valid response |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | Plain IPv4 DNS bootstrap servers for DoT/DoH hostnames, must not be empty |
 | `block_mode` | `zero_ip` | `zero_ip`: A returns `0.0.0.0`, AAAA returns `::` (TTL 10), other types NODATA; `nxdomain`: returns NXDOMAIN |
-| `rules` | `[]` | Extra rule file paths; the built-in `/data/adb/aghcore/data/filters/builtin.txt` and user rules at `/data/adb/aghcore/data/user-rules.txt` are always loaded |
+| `rules` | `[]` | Extra rule file paths; user rules at `/data/adb/aghcore/data/user-rules.txt` are always loaded. The default `awavenue` filter source seeds `/data/adb/aghcore/data/filters/awavenue.txt` on first install and is then managed and updated via `aghcore.filters` |
 | `cache` | `1024` | Cache entries (`0..1000000`); `0` disables; caches positive answers and NXDOMAIN/NODATA with SOA |
 | `timeout` | `5000` | Per-upstream attempt timeout in milliseconds (`100..60000`) |
 | `cache_optimistic` | `true` | Serve stale entries with TTL 0 for up to 1 hour while refreshing in the background |
@@ -125,7 +125,7 @@ At most one rule download runs at a time; failures retry after `min(interval, 90
 │   └── aghcore
 ├── agh.json                # unified config
 ├── data/
-│   ├── filters/            # built-in rule and `aghcore.filters` downloads
+│   ├── filters/            # rule lists (default awavenue.txt seed and `aghcore.filters` downloads)
 │   └── user-rules.txt      # rules added from the Web UI / `aghctl rule add`
 ├── logs/
 │   ├── core.log / core.log.1

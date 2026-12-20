@@ -78,7 +78,7 @@ window.AGH_LOCALES["zh"] = {
     "aghcore.block_mode": "拦截模式",
     "aghcore.block_mode_desc": "zero_ip 返回 0.0.0.0 / ::；nxdomain 返回 NXDOMAIN",
     "aghcore.rules": "额外规则文件",
-    "aghcore.rules_desc": "空格分隔的额外规则文件路径；内置规则始终加载",
+    "aghcore.rules_desc": "空格分隔的额外规则文件路径；用户规则始终加载",
     "aghcore.cache_optimistic": "乐观缓存",
     "aghcore.cache_optimistic_desc": "缓存过期时先返回旧结果并在后台刷新",
     "aghcore.filter_interval": "规则更新间隔 (秒)",

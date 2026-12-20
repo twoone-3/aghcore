@@ -8,7 +8,7 @@
 .
 ├── module/
 │   ├── agh.json         # 默认配置模板
-│   ├── data/filters/    # 内置规则文件
+│   ├── data/filters/    # 默认规则种子文件
 │   ├── webroot/         # 模块管理页
 │   ├── customize.sh     # 安装脚本
 │   ├── service.sh       # 开机启动 aghctl daemon

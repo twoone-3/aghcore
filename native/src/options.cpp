@@ -62,7 +62,6 @@ bool optionsFromConfig(const Config& cfg, Options& options, string& error) {
     error = "invalid module.redir_port";
     return false;
   }
-  options.rules_paths.push_back(pathJoin(FILTERS_DIR, "builtin.txt"));
   for (const string& rule : cfg.rules) options.rules_paths.push_back(rule);
   options.filters_dir = FILTERS_DIR;
   options.filters = cfg.filters;

@@ -78,7 +78,7 @@ window.AGH_LOCALES["en"] = {
     "aghcore.block_mode": "Block Mode",
     "aghcore.block_mode_desc": "zero_ip returns 0.0.0.0 / ::; nxdomain returns NXDOMAIN",
     "aghcore.rules": "Extra Rule Files",
-    "aghcore.rules_desc": "Space separated extra rule files; built-in rules are always loaded",
+    "aghcore.rules_desc": "Space separated extra rule files; user rules are always loaded",
     "aghcore.cache_optimistic": "Optimistic Cache",
     "aghcore.cache_optimistic_desc": "Serve stale cache and refresh in the background",
     "aghcore.filter_interval": "Rule Update Interval (s)",
