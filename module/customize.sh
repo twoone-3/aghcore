@@ -73,6 +73,10 @@ extract_payload() {
       fi
     done
   fi
+  if [ -f "$seed_dir/data/user-rules.txt" ] && [ ! -f "$DATA_DIR/user-rules.txt" ]; then
+    cp -f "$seed_dir/data/user-rules.txt" "$DATA_DIR/user-rules.txt"
+    chmod 0644 "$DATA_DIR/user-rules.txt" 2>/dev/null || true
+  fi
   rm -rf "$seed_dir"
   # Remove the legacy always-loaded list; default rules now come from the
   # configured awavenue filter source.

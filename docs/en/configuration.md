@@ -126,7 +126,7 @@ At most one rule download runs at a time; failures retry after `min(interval, 90
 ├── agh.json                # unified config
 ├── data/
 │   ├── filters/            # rule lists (default awavenue.txt seed and `aghcore.filters` downloads)
-│   └── user-rules.txt      # rules added from the Web UI / `aghctl rule add`
+│   └── user-rules.txt      # user rules (initially placeholder comments; Web UI / `aghctl rule add`)
 ├── logs/
 │   ├── core.log / core.log.1
 │   ├── control.log

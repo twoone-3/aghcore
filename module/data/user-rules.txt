@@ -1,0 +1,4 @@
+! User custom rules (one rule per line)
+! Block domain and subdomains: ||example.com^
+! Allow domain and subdomains: @@||example.com^
+! Override lower-priority rules: append $important

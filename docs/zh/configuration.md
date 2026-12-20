@@ -128,7 +128,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 ├── agh.json                # 统一配置
 ├── data/
 │   ├── filters/            # 规则列表文件（默认 awavenue.txt 种子及各 `aghcore.filters` 下载文件）
-│   └── user-rules.txt      # Web UI / `aghctl rule add` 写入的用户规则
+│   └── user-rules.txt      # 用户规则（初始为占位注释，Web UI / `aghctl rule add` 写入）
 ├── logs/
 │   ├── core.log / core.log.1
 │   ├── control.log
