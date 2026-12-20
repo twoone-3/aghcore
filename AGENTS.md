@@ -67,7 +67,7 @@ xmake build -y
   - `native/src/constants.h` 的 `AGHCTL_VERSION` / `AGHCORE_VERSION`
   - `changelog.md`
 - `.github/workflows/pack.yml` 只接受 `v*` 标签，并校验 `^v[0-9]+\.[0-9]+\.[0-9]+$`。不要再加入日期标签兼容分支。
-- `changelog.md` 发版时替换而不是追加旧版本。工作流会校验只能有一个 `## ` 段。
+- `changelog.md` 发版时替换而不是追加旧版本；发布说明使用中英双语，先中文 `## 更新内容` 后英文 `## What's Changed`。
 - 推送 `v*` 标签触发工作流构建并创建 Release。
 
 ## 提交与推送
@@ -78,4 +78,4 @@ xmake build -y
 ## 修改注意事项
 
 - 保持 C++ 代码与现有风格一致（2 空格缩进、Google-ish 命名、无异常/RTTI 依赖）。
-- 新增功能时尽量同时补齐：`aghctl` 帮助、配置校验/文档、WebUI 中英文文案、README/docs、changelog（仅当前版本）。
+- 新增功能时尽量同时补齐：`aghctl` 帮助、配置校验/文档、WebUI 中英文文案、README/docs、changelog（仅当前版本，中英双语先中后英）。
