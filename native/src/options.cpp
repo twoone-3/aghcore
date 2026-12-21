@@ -115,7 +115,7 @@ void printUsage(const char* program) {
               "  --upstream URL           UDP/TCP IP[:PORT], DoT tls://HOST[:PORT], or DoH\n"
               "                           https://HOST[:PORT][/PATH] (repeatable; overrides\n"
               "                           configured upstreams)\n"
-              "  --upstream-mode MODE     round_robin or parallel (default round_robin)\n"
+              "  --upstream-mode MODE     load_balance, round_robin or parallel (default load_balance)\n"
               "  --bootstrap HOST[:PORT]  Bootstrap DNS for TLS/HTTPS hostnames, repeatable\n"
               "                           (overrides configured bootstrap servers)\n"
               "  --block-mode MODE        zero_ip or nxdomain (default zero_ip)\n"
@@ -217,7 +217,8 @@ bool parseArgs(int argc, char** argv, Options& options, bool& exit_ok) {
       const char* value = need_value("--upstream-mode");
       if (value == nullptr) return false;
       options.upstream_mode = toLowerAscii(value);
-      if (options.upstream_mode != "round_robin" && options.upstream_mode != "parallel") {
+      if (options.upstream_mode != "round_robin" && options.upstream_mode != "parallel" &&
+          options.upstream_mode != "load_balance") {
         std::fprintf(stderr, "invalid upstream mode: %s\n", value);
         return false;
       }

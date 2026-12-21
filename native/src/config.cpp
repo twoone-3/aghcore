@@ -549,8 +549,9 @@ bool parseConfigDoc(const json::Value& doc, Config& cfg, string& error) {
       return false;
     }
     cfg.upstream_mode = toLower(cfg.upstream_mode);
-    if (cfg.upstream_mode != "round_robin" && cfg.upstream_mode != "parallel") {
-      error = "aghcore.upstream_mode must be round_robin or parallel";
+    if (cfg.upstream_mode != "round_robin" && cfg.upstream_mode != "parallel" &&
+        cfg.upstream_mode != "load_balance") {
+      error = "aghcore.upstream_mode must be round_robin, parallel or load_balance";
       return false;
     }
     cfg.block_mode = toLower(cfg.block_mode);
@@ -858,8 +859,8 @@ bool setConfigValue(Config& cfg, const string& key, const string& raw, string& e
 
   if (key == "aghcore.upstream_mode") {
     const string lowered = toLower(value);
-    if (lowered != "round_robin" && lowered != "parallel") {
-      error = "aghcore.upstream_mode must be round_robin or parallel";
+    if (lowered != "round_robin" && lowered != "parallel" && lowered != "load_balance") {
+      error = "aghcore.upstream_mode must be round_robin, parallel or load_balance";
       return false;
     }
     cfg.upstream_mode = lowered;
