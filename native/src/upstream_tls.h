@@ -28,10 +28,6 @@ struct Upstream {
 //   https://HOST[:PORT][/PATH]              (default 443, /dns-query)
 bool parseUpstream(const std::string& spec, Upstream& out, std::string& error);
 
-// Bind a socket to the reserved local source-port range. The DNS server uses
-// this range to recognize and drop looped copies of aghcore's own queries.
-bool bindBypassSocket(int fd);
-
 class TlsUpstreamClient {
 public:
   struct Completion {

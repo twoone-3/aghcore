@@ -83,16 +83,6 @@ struct ClientAddress {
   socklen_t length = 0;
 };
 
-uint16_t clientPort(const ClientAddress& client) {
-  if (client.storage.ss_family == AF_INET) {
-    return ntohs(reinterpret_cast<const sockaddr_in*>(&client.storage)->sin_port);
-  }
-  if (client.storage.ss_family == AF_INET6) {
-    return ntohs(reinterpret_cast<const sockaddr_in6*>(&client.storage)->sin6_port);
-  }
-  return 0;
-}
-
 string clientText(const ClientAddress& client) {
   char ip[INET6_ADDRSTRLEN] = "?";
   if (client.storage.ss_family == AF_INET) {
@@ -139,7 +129,6 @@ struct Query {
   bool from_tcp = false;
   int client_tcp_fd = -1;
   ClientAddress client_addr{};
-  uint16_t client_id = 0;
   ParsedQuery parsed;
   vector<QueryWaiter> waiters;
   vector<uint8_t> request;
@@ -865,7 +854,6 @@ private:
       writeU16(attempt.tcp_send, 0, static_cast<uint16_t>(query.request.size()));
       std::memcpy(attempt.tcp_send.data() + 2, query.request.data(), query.request.size());
       writeU16(attempt.tcp_send, 2, attempt.upstream_id);
-      if (!bindBypassSocket(fd)) return fail("bind bypass source port failed");
       if (!setNonblocking(fd)) return fail("set_nonblocking failed");
 
       const int rc = connect(fd, reinterpret_cast<const sockaddr*>(&upstream), sizeof upstream);
@@ -886,7 +874,6 @@ private:
       return fail("TCP connect failed");
     }
 
-    if (!bindBypassSocket(fd)) return fail("bind bypass source port failed");
     if (connect(fd, reinterpret_cast<const sockaddr*>(&upstream), sizeof upstream) != 0) {
       return fail("UDP connect failed");
     }
@@ -1288,48 +1275,6 @@ private:
     }
   }
 
-  bool matchesKnownUpstreamHost(string_view qname) const {
-    const string name(qname);
-    for (const Upstream& upstream : options_.upstreams) {
-      if (!upstream.ip_literal && !upstream.host.empty() &&
-          toLowerAscii(upstream.host) == name) {
-        return true;
-      }
-    }
-    for (const FilterSource& filter : options_.filters) {
-      if (!startsWith(filter.url, "https://")) continue;
-      const size_t host_start = 8;
-      const size_t host_end = filter.url.find_first_of("/:", host_start);
-      const string host =
-          filter.url.substr(host_start, host_end == string::npos ? string::npos
-                                                                 : host_end - host_start);
-      if (!host.empty() && toLowerAscii(host) == name) return true;
-    }
-    return false;
-  }
-
-  bool isLoopedSelfQuery(const ClientAddress& client, const ParsedQuery& query) const {
-    if (client.storage.ss_family != AF_INET) return false;
-    const uint16_t source_port = clientPort(client);
-    if (source_port < UPSTREAM_BYPASS_SPORT_MIN || source_port > UPSTREAM_BYPASS_SPORT_MAX) {
-      return false;
-    }
-    const auto* address = reinterpret_cast<const sockaddr_in*>(&client.storage);
-    if (address->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return false;
-
-    for (const auto& entry : queries_) {
-      for (const Attempt& attempt : entry.second.attempts) {
-        const bool plain_upstream =
-            attempt.state == Attempt::State::Udp ||
-            attempt.state == Attempt::State::TcpConnecting ||
-            attempt.state == Attempt::State::TcpSending ||
-            attempt.state == Attempt::State::TcpReading;
-        if (plain_upstream && attempt.upstream_id == query.id) return true;
-      }
-    }
-    return matchesKnownUpstreamHost(query.qnameView());
-  }
-
   void processRequest(vector<uint8_t> request, bool from_tcp, int tcp_fd,
                       const ClientAddress& client_addr) {
     if (request.size() < 12) {
@@ -1356,18 +1301,6 @@ private:
 
     if (!parseQuery(request, parsed)) {
       replyClient(from_tcp, tcp_fd, client_addr, parsed, buildHeaderError(request, 1));
-      return;
-    }
-
-    if (isLoopedSelfQuery(client_addr, parsed)) {
-      const uint16_t source_port = clientPort(client_addr);
-      const Clock::time_point now = Clock::now();
-      if (now >= next_bypass_drop_log_) {
-        next_bypass_drop_log_ = now + std::chrono::seconds(5);
-        coreLog("dropping looped upstream query from %s source port %u",
-                parsed.qname.data(), static_cast<unsigned>(source_port));
-      }
-      if (from_tcp) destroyTcpConn(tcp_fd);
       return;
     }
 
@@ -1469,7 +1402,6 @@ private:
     query.from_tcp = from_tcp;
     query.client_tcp_fd = tcp_fd;
     query.client_addr = client_addr;
-    query.client_id = parsed.id;
     query.parsed = parsed;
     query.request = std::move(request);
     query.cache_key = coalesce_key;
@@ -1571,7 +1503,6 @@ private:
           query.from_tcp = waiter.from_tcp;
           query.client_tcp_fd = waiter.client_tcp_fd;
           query.client_addr = waiter.client_addr;
-          query.client_id = waiter.parsed.id;
           query.parsed = waiter.parsed;
           if (query.from_tcp) {
             auto conn = tcp_conns_.find(query.client_tcp_fd);
@@ -1939,7 +1870,6 @@ private:
   Clock::time_point stats_flush_at_{};
   std::unique_ptr<TlsUpstreamClient> tls_client_;
   Clock::time_point next_failure_log_{};
-  Clock::time_point next_bypass_drop_log_{};
   vector<FilterState> filter_sources_;
   int filter_fetches_in_flight_ = 0;
   uint64_t next_fetch_token_ = 1;

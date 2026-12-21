@@ -148,25 +148,6 @@ bool parsePlainEndpoint(const string& spec, uint16_t default_port, sockaddr_in& 
   return true;
 }
 
-bool bindBypassSocketImpl(int fd) {
-  static atomic<uint16_t> cursor{static_cast<uint16_t>(UPSTREAM_BYPASS_SPORT_MIN)};
-  constexpr int PORT_COUNT = UPSTREAM_BYPASS_SPORT_MAX - UPSTREAM_BYPASS_SPORT_MIN + 1;
-  const int start = cursor.fetch_add(1) % PORT_COUNT;
-  for (int i = 0; i < PORT_COUNT; ++i) {
-    const uint16_t port =
-        static_cast<uint16_t>(UPSTREAM_BYPASS_SPORT_MIN + ((start + i) % PORT_COUNT));
-    sockaddr_in local{};
-    local.sin_family = AF_INET;
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-    local.sin_port = htons(port);
-    if (bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof local) == 0) {
-      return true;
-    }
-    if (errno != EADDRINUSE && errno != EACCES) return false;
-  }
-  return false;
-}
-
 int remainingMs(Clock::time_point deadline) {
   const auto ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
@@ -273,7 +254,6 @@ string verifyErrorText(uint32_t flags) {
 }
 
 struct TlsConnection {
-  size_t upstream_index = 0;
   int fd = -1;
   BioContext bio{};
   mbedtls_ssl_context ssl;
@@ -284,7 +264,6 @@ struct TlsConnection {
   bool conf_inited = false;
   bool drbg_inited = false;
   bool entropy_inited = false;
-  bool keep_alive = true;
   Clock::time_point last_used{};
 
   nghttp2_session* h2_session = nullptr;
@@ -386,7 +365,7 @@ bool resolveWithBootstrap(const string& host, const vector<sockaddr_in>& bootstr
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) continue;
     setCloexec(fd);
-    if (!setNonblocking(fd) || !bindBypassSocket(fd)) {
+    if (!setNonblocking(fd)) {
       close(fd);
       continue;
     }
@@ -1226,7 +1205,6 @@ struct TlsUpstreamClient::Impl {
                             connection, error)) {
       return false;
     }
-    connection->upstream_index = upstream_index;
     if (upstream.kind == Upstream::Kind::Https) {
       const char* selected = mbedtls_ssl_get_alpn_protocol(&connection->ssl);
       if (selected == nullptr || std::strcmp(selected, "h2") != 0) {
@@ -1669,8 +1647,6 @@ struct TlsUpstreamClient::Impl {
   mutex error_log_mu_;
   std::unordered_map<string, Clock::time_point> last_error_log_;
 };
-
-bool bindBypassSocket(int fd) { return bindBypassSocketImpl(fd); }
 
 bool parseUpstream(const string& spec, Upstream& out, string& error) {
   error.clear();

@@ -27,8 +27,8 @@ inline std::string pathJoin(std::string_view dir, std::string_view name) {
 }
 
 // Binary versions.
-inline constexpr const char* AGHCTL_VERSION = "1.0.4";
-inline constexpr const char* AGHCORE_VERSION = "1.0.4";
+inline constexpr const char* AGHCTL_VERSION = "1.0.5";
+inline constexpr const char* AGHCORE_VERSION = "1.0.5";
 
 // Configuration defaults.
 inline constexpr const char* DEFAULT_UPSTREAM1 = "https://dns.alidns.com/dns-query";
@@ -61,8 +61,6 @@ inline constexpr int FILTER_INTERVAL_MIN = 0;
 inline constexpr int FILTER_INTERVAL_MAX = 2592000;
 
 // Shared runtime limits.
-inline constexpr int UPSTREAM_BYPASS_SPORT_MIN = 12000;
-inline constexpr int UPSTREAM_BYPASS_SPORT_MAX = 12255;
 inline constexpr size_t MAX_RULE_DOWNLOAD = 4 * 1024 * 1024;
 inline constexpr int FILTER_RETRY_SECONDS = 900;
 inline constexpr size_t MAX_QUERIES = 256;

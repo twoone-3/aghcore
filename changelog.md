@@ -1,9 +1,11 @@
 ## 更新内容
 
-- 修复保留源端口范围误伤普通客户端 DNS 请求的问题，仅丢弃真正由自身回环产生的上游查询
-- 防循环判断现在会同时检查回环来源、保留源端口以及上游请求 ID 或配置域名匹配
+- 彻底移除遗留的保留源端口绑定和服务端按源端口丢包逻辑，上游 socket 改用系统正常临时端口
+- 自身流量绕过仅依赖专用 GID `65000` 的 iptables owner 规则，避免误伤普通客户端 DNS 请求
+- 清理未使用的代码字段和头文件
 
 ## What's Changed
 
-- Fix the reserved source-port loop guard dropping legitimate client DNS queries; only genuinely looped self-generated upstream queries are discarded
-- The loop check now verifies loopback source, reserved source port, and either an active upstream request ID or a configured upstream/filter hostname match
+- Completely remove the legacy reserved source-port binding and server-side source-port dropping; upstream sockets now use normal OS ephemeral ports
+- Self-traffic bypass now relies solely on the dedicated GID `65000` iptables owner rule, avoiding false drops of normal client DNS queries
+- Remove unused struct fields and includes
