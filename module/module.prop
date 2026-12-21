@@ -1,7 +1,7 @@
 id=aghcore
 name=AGH Core
-version=v1.0.3
-versionCode=103
+version=v1.0.4
+versionCode=104
 author=twoone3
 description=Lightweight DNS filtering core
 updateJson=https://raw.githubusercontent.com/twoone-3/aghcore/main/update/version.json

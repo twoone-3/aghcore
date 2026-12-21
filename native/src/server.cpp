@@ -1288,6 +1288,48 @@ private:
     }
   }
 
+  bool matchesKnownUpstreamHost(string_view qname) const {
+    const string name(qname);
+    for (const Upstream& upstream : options_.upstreams) {
+      if (!upstream.ip_literal && !upstream.host.empty() &&
+          toLowerAscii(upstream.host) == name) {
+        return true;
+      }
+    }
+    for (const FilterSource& filter : options_.filters) {
+      if (!startsWith(filter.url, "https://")) continue;
+      const size_t host_start = 8;
+      const size_t host_end = filter.url.find_first_of("/:", host_start);
+      const string host =
+          filter.url.substr(host_start, host_end == string::npos ? string::npos
+                                                                 : host_end - host_start);
+      if (!host.empty() && toLowerAscii(host) == name) return true;
+    }
+    return false;
+  }
+
+  bool isLoopedSelfQuery(const ClientAddress& client, const ParsedQuery& query) const {
+    if (client.storage.ss_family != AF_INET) return false;
+    const uint16_t source_port = clientPort(client);
+    if (source_port < UPSTREAM_BYPASS_SPORT_MIN || source_port > UPSTREAM_BYPASS_SPORT_MAX) {
+      return false;
+    }
+    const auto* address = reinterpret_cast<const sockaddr_in*>(&client.storage);
+    if (address->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return false;
+
+    for (const auto& entry : queries_) {
+      for (const Attempt& attempt : entry.second.attempts) {
+        const bool plain_upstream =
+            attempt.state == Attempt::State::Udp ||
+            attempt.state == Attempt::State::TcpConnecting ||
+            attempt.state == Attempt::State::TcpSending ||
+            attempt.state == Attempt::State::TcpReading;
+        if (plain_upstream && attempt.upstream_id == query.id) return true;
+      }
+    }
+    return matchesKnownUpstreamHost(query.qnameView());
+  }
+
   void processRequest(vector<uint8_t> request, bool from_tcp, int tcp_fd,
                       const ClientAddress& client_addr) {
     if (request.size() < 12) {
@@ -1314,6 +1356,18 @@ private:
 
     if (!parseQuery(request, parsed)) {
       replyClient(from_tcp, tcp_fd, client_addr, parsed, buildHeaderError(request, 1));
+      return;
+    }
+
+    if (isLoopedSelfQuery(client_addr, parsed)) {
+      const uint16_t source_port = clientPort(client_addr);
+      const Clock::time_point now = Clock::now();
+      if (now >= next_bypass_drop_log_) {
+        next_bypass_drop_log_ = now + std::chrono::seconds(5);
+        coreLog("dropping looped upstream query from %s source port %u",
+                parsed.qname.data(), static_cast<unsigned>(source_port));
+      }
+      if (from_tcp) destroyTcpConn(tcp_fd);
       return;
     }
 
@@ -1474,20 +1528,6 @@ private:
         break;
       }
       if (n == 0) continue;
-      const uint16_t source_port = clientPort(from);
-      if (from.storage.ss_family == AF_INET && source_port >= UPSTREAM_BYPASS_SPORT_MIN &&
-          source_port <= UPSTREAM_BYPASS_SPORT_MAX) {
-        // A redirected copy of our own upstream query; dropping it
-        // prevents a loop if the iptables bypass rule is missing.
-        const Clock::time_point now = Clock::now();
-        if (now >= next_bypass_drop_log_) {
-          next_bypass_drop_log_ = now + std::chrono::seconds(5);
-          coreLog("dropping UDP packet from reserved upstream source port %u "
-                  "(iptables bypass may not be effective)",
-                  static_cast<unsigned>(source_port));
-        }
-        continue;
-      }
       vector<uint8_t> request(io_buf_.begin(), io_buf_.begin() + n);
       processRequest(std::move(request), false, -1, from);
     }
