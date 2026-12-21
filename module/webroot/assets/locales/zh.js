@@ -74,7 +74,7 @@ window.AGH_LOCALES["zh"] = {
     "aghcore.timeout": "上游超时 (ms)",
     "aghcore.timeout_desc": "每次尝试单个上游的超时时间（毫秒）",
     "aghcore.upstream_mode": "上游模式",
-    "aghcore.upstream_mode_desc": "round_robin 顺序轮询失败切换；parallel 并发竞速取最快响应",
+    "aghcore.upstream_mode_desc": "load_balance（默认）按健康状态和延迟自适应负载均衡；round_robin 顺序轮询失败切换；parallel 并发竞速取最快响应",
     "aghcore.block_mode": "拦截模式",
     "aghcore.block_mode_desc": "zero_ip 返回 0.0.0.0 / ::；nxdomain 返回 NXDOMAIN",
     "aghcore.rules": "额外规则文件",

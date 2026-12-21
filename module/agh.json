@@ -18,7 +18,7 @@
         ],
         "rules": [],
         "timeout": 5000,
-        "upstream_mode": "round_robin",
+        "upstream_mode": "load_balance",
         "upstreams": [
             "https://dns.alidns.com/dns-query",
             "https://doh.pub/dns-query"

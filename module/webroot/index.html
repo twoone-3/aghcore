@@ -93,11 +93,12 @@
                 <label class="field">
                     <span class="label" data-i18n="aghcore.upstream_mode">Upstream Mode</span>
                     <select class="input" id="conf-upstream_mode">
+                        <option value="load_balance">load_balance</option>
                         <option value="round_robin">round_robin</option>
                         <option value="parallel">parallel</option>
                     </select>
                     <span class="desc" data-i18n="aghcore.upstream_mode_desc">
-                        round_robin tries upstreams in order; parallel races all upstreams
+                        round_robin tries upstreams in order; parallel races all upstreams; load_balance picks healthy low-latency upstreams
                     </span>
                 </label>
 

@@ -13,7 +13,7 @@ The module ID is `aghcore` and its module directory is `/data/adb/modules/aghcor
 
 - Local UDP/TCP DNS core listening on `127.0.0.1:5591` and `[::1]:5591` by default (port configurable)
 - Plain UDP/TCP upstreams, DoT (TLS 1.2/1.3) and DoH (HTTP/2, ALPN `h2`, no HTTP/1.1 fallback)
-- `round_robin` failover and `parallel` racing modes
+- Default adaptive `load_balance` upstream mode, plus `round_robin` failover and `parallel` racing modes
 - Rules: `||domain^`, `*glob*`, `@@` exceptions, hosts lines, `$important`, `$badfilter`
 - Multiple rule update sources (`aghcore.filters`) with independent schedules, retries and enable flags
 - Positive cache, SOA-based negative cache and optimistic cache

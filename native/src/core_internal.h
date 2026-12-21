@@ -143,7 +143,7 @@ struct Options {
   std::vector<FilterSource> filters;
   int filter_interval = 86400;
   std::vector<Upstream> upstreams;
-  std::string upstream_mode = "round_robin";
+  std::string upstream_mode = DEFAULT_UPSTREAM_MODE;
   std::vector<sockaddr_in> bootstrap;
   std::string block_mode = "zero_ip";
   size_t cache_entries = 1024;

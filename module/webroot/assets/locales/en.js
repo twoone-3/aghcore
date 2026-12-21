@@ -74,7 +74,7 @@ window.AGH_LOCALES["en"] = {
     "aghcore.timeout": "Upstream Timeout (ms)",
     "aghcore.timeout_desc": "Timeout for each upstream attempt in milliseconds",
     "aghcore.upstream_mode": "Upstream Mode",
-    "aghcore.upstream_mode_desc": "round_robin tries upstreams in order; parallel races all upstreams",
+    "aghcore.upstream_mode_desc": "load_balance (default) picks healthy low-latency upstreams adaptively; round_robin tries upstreams in order; parallel races all upstreams",
     "aghcore.block_mode": "Block Mode",
     "aghcore.block_mode_desc": "zero_ip returns 0.0.0.0 / ::; nxdomain returns NXDOMAIN",
     "aghcore.rules": "Extra Rule Files",

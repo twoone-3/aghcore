@@ -35,7 +35,7 @@ WebUI 的“DNS 上游”和“引导 DNS”使用多行文本框，每行填写
         ],
         "rules": [],
         "timeout": 5000,
-        "upstream_mode": "round_robin",
+        "upstream_mode": "load_balance",
         "upstreams": [
             "https://dns.alidns.com/dns-query",
             "https://doh.pub/dns-query"
@@ -94,7 +94,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `upstreams` | `["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]` | DNS 上游数组，不能为空。支持 UDP `IP[:端口]` / `udp://`、TCP `tcp://`、DoT `tls://主机[:端口]` / `dot://`（默认 853）、DoH `https://主机[:端口]/路径`（默认 443） |
-| `upstream_mode` | `round_robin` | `round_robin` 顺序轮询失败切换；`parallel` 并发竞速取最快有效响应 |
+| `upstream_mode` | `load_balance` | `load_balance`（默认）根据上游健康状态、延迟和当前活跃请求数自适应选择上游，失败上游会短暂冷却并自动恢复；`round_robin` 顺序轮询失败切换；`parallel` 并发竞速取最快有效响应 |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | 解析 DoT/DoH 上游域名使用的普通 IPv4 DNS 引导服务器，不能为空 |
 | `block_mode` | `zero_ip` | `zero_ip`：A 返回 `0.0.0.0`、AAAA 返回 `::`（TTL 10），其他类型 NODATA；`nxdomain`：返回 NXDOMAIN |
 | `rules` | `[]` | 额外规则文件路径数组；用户规则 `/data/adb/aghcore/data/user-rules.txt` 始终加载。默认 `awavenue` 更新源首次安装会释放种子文件 `/data/adb/aghcore/data/filters/awavenue.txt`，之后由 `aghcore.filters` 管理和更新 |

@@ -35,7 +35,7 @@ Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled
         ],
         "rules": [],
         "timeout": 5000,
-        "upstream_mode": "round_robin",
+        "upstream_mode": "load_balance",
         "upstreams": [
             "https://dns.alidns.com/dns-query",
             "https://doh.pub/dns-query"
@@ -94,7 +94,7 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 | Key | Default | Description |
 | --- | --- | --- |
 | `upstreams` | `["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]` | DNS upstream array, must not be empty. Supports UDP `IP[:port]` / `udp://`, TCP `tcp://`, DoT `tls://host[:port]` / `dot://` (default 853), DoH `https://host[:port]/path` (default 443) |
-| `upstream_mode` | `round_robin` | `round_robin` tries upstreams in order with failover; `parallel` races all upstreams and takes the fastest valid response |
+| `upstream_mode` | `load_balance` | `load_balance` (default) adaptively picks healthy low-latency upstreams based on latency, active requests and failure cooldowns; `round_robin` tries upstreams in order with failover; `parallel` races all upstreams and takes the fastest valid response |
 | `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | Plain IPv4 DNS bootstrap servers for DoT/DoH hostnames, must not be empty |
 | `block_mode` | `zero_ip` | `zero_ip`: A returns `0.0.0.0`, AAAA returns `::` (TTL 10), other types NODATA; `nxdomain`: returns NXDOMAIN |
 | `rules` | `[]` | Extra rule file paths; user rules at `/data/adb/aghcore/data/user-rules.txt` are always loaded. The default `awavenue` filter source seeds `/data/adb/aghcore/data/filters/awavenue.txt` on first install and is then managed and updated via `aghcore.filters` |
