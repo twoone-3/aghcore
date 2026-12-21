@@ -51,9 +51,10 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr int TLS_WORKERS = 8;
-constexpr size_t MAX_POOL_PER_UPSTREAM = 8;
-constexpr int POOL_IDLE_SECONDS = 60;
+constexpr int TLS_WORKERS = 16;
+constexpr size_t MAX_POOL_PER_UPSTREAM = 16;
+constexpr int POOL_IDLE_SECONDS = 30;
+constexpr size_t MAX_PENDING_JOBS = 512;
 constexpr size_t MAX_HTTP_BODY = 131072;
 
 bool validHostname(const string& host) {
@@ -717,6 +718,8 @@ struct TlsUpstreamClient::Impl {
     vector<uint8_t> query;
     string url;
     size_t max_bytes = 0;
+    Clock::time_point deadline{};
+    std::shared_ptr<atomic<bool>> cancel;
   };
 
   struct CachedAddress {
@@ -810,17 +813,29 @@ struct TlsUpstreamClient::Impl {
 
   int wakeFd() const { return wake_read_; }
 
-  void submit(int query_id, uint64_t token, size_t upstream_index, vector<uint8_t> query) {
+  void submit(int query_id, uint64_t token, size_t upstream_index, vector<uint8_t> query,
+              std::shared_ptr<atomic<bool>> cancel = nullptr) {
     if (stopping_ || upstream_index >= upstreams_.size()) return;
     Job job;
     job.query_id = query_id;
     job.token = token;
     job.upstream_index = upstream_index;
     job.query = move(query);
+    job.deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_ * 2);
+    job.cancel = move(cancel);
+    bool rejected = false;
     {
       lock_guard<mutex> lock(job_mu_);
       if (stopping_) return;
-      jobs_.push_back(move(job));
+      if (jobs_.size() >= MAX_PENDING_JOBS) {
+        rejected = true;
+      } else {
+        jobs_.push_back(move(job));
+      }
+    }
+    if (rejected) {
+      finishJob(job, {}, "busy");
+      return;
     }
     job_cv_.notify_one();
   }
@@ -878,6 +893,11 @@ struct TlsUpstreamClient::Impl {
         if (stopping_) return;
         job = move(jobs_.front());
         jobs_.pop_front();
+      }
+      if (job.cancel && job.cancel->load()) continue;
+      if (job.kind == Job::Kind::Dns && Clock::now() >= job.deadline) {
+        finishJob(job, {}, "timeout");
+        continue;
       }
       runJob(move(job));
     }
@@ -942,14 +962,23 @@ struct TlsUpstreamClient::Impl {
       return;
     }
     const Upstream& upstream = upstreams_[job.upstream_index];
-    Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
+    auto next_deadline = [&]() {
+      Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
+      if (deadline > job.deadline) deadline = job.deadline;
+      return deadline;
+    };
+    Clock::time_point deadline = next_deadline();
+    if (deadline <= Clock::now()) {
+      finishJob(job, {}, "timeout");
+      return;
+    }
 
     for (int attempt = 0; attempt < 2; ++attempt) {
+      if (job.cancel && job.cancel->load()) return;
       unique_ptr<TlsConnection> connection;
       bool reused = false;
       string error;
       if (!acquireConnection(job.upstream_index, deadline, connection, reused, error)) {
-        if (attempt == 0 && reused) continue;
         logJobError(upstream, error);
         finishJob(job, {}, error);
         return;
@@ -970,15 +999,37 @@ struct TlsUpstreamClient::Impl {
       connection.reset();
       if (reused && attempt == 0) {
         // A pooled keep-alive connection may have been silently closed
-        // by the server or a NAT; retry on a fresh connection with a
-        // full timeout instead of the already-expired deadline.
-        deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
+        // by the server or a NAT; discard the whole stale pool for this
+        // upstream and retry once on a fresh connection.
+        clearPool(job.upstream_index);
+        deadline = next_deadline();
+        if (deadline <= Clock::now()) {
+          logJobError(upstream, error);
+          finishJob(job, {}, "timeout");
+          return;
+        }
         continue;
       }
       logJobError(upstream, error);
       finishJob(job, {}, error);
       return;
     }
+  }
+
+  static bool idleSocketAlive(int fd) {
+    if (fd < 0) return false;
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    const int rc = poll(&pfd, 1, 0);
+    if (rc < 0) return errno == EINTR;
+    if (rc == 0) return true;
+    return (pfd.revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) == 0;
+  }
+
+  void clearPool(size_t upstream_index) {
+    lock_guard<mutex> lock(pool_mu_);
+    if (upstream_index < pool_.size()) pool_[upstream_index].clear();
   }
 
   bool acquireConnection(size_t upstream_index, Clock::time_point deadline,
@@ -992,7 +1043,7 @@ struct TlsUpstreamClient::Impl {
         unique_ptr<TlsConnection> candidate = move(list.back());
         list.pop_back();
         if (now - candidate->last_used <= std::chrono::seconds(POOL_IDLE_SECONDS) &&
-            candidate->fd >= 0) {
+            idleSocketAlive(candidate->fd)) {
           reused = true;
           out = move(candidate);
           return true;
@@ -1724,8 +1775,9 @@ bool TlsUpstreamClient::start() { return impl_->start(); }
 int TlsUpstreamClient::wakeFd() const { return impl_->wakeFd(); }
 
 void TlsUpstreamClient::submit(int query_id, uint64_t token, size_t upstream_index,
-                               vector<uint8_t> query) {
-  impl_->submit(query_id, token, upstream_index, move(query));
+                               vector<uint8_t> query,
+                               std::shared_ptr<std::atomic<bool>> cancel) {
+  impl_->submit(query_id, token, upstream_index, move(query), move(cancel));
 }
 
 void TlsUpstreamClient::drainCompletions(vector<Completion>& out) { impl_->drainCompletions(out); }

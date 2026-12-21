@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -121,7 +122,17 @@ struct Attempt {
   vector<uint8_t> tcp_read;
   bool tcp_got_len = false;
   size_t tcp_expected = 0;
+  std::shared_ptr<std::atomic<bool>> tls_cancel;
+  bool health_counted = false;
+  Clock::time_point started{};
   Clock::time_point deadline{};
+};
+
+struct QueryWaiter {
+  bool from_tcp = false;
+  int client_tcp_fd = -1;
+  ClientAddress client_addr{};
+  ParsedQuery parsed;
 };
 
 struct Query {
@@ -130,11 +141,13 @@ struct Query {
   ClientAddress client_addr{};
   uint16_t client_id = 0;
   ParsedQuery parsed;
+  vector<QueryWaiter> waiters;
   vector<uint8_t> request;
   string cache_key;
   bool background = false;
   bool parallel = false;
   size_t start_upstream = 0;
+  vector<size_t> upstream_order;
   size_t next_upstream_count = 0;
   string last_upstream;
   string last_error;
@@ -173,10 +186,19 @@ struct FilterState {
   bool in_flight = false;
 };
 
+struct UpstreamHealth {
+  double latency_ms = 100.0;
+  bool has_sample = false;
+  uint32_t consecutive_failures = 0;
+  uint32_t active = 0;
+  Clock::time_point cooldown_until{};
+};
+
 class Server {
 public:
   explicit Server(const Options& options)
       : options_(options), cache_(options.cache_entries), io_buf_(65536) {
+    upstream_health_.resize(options_.upstreams.size());
     if (options_.filter_interval > 0 && !options_.filters_dir.empty()) {
       for (const FilterSource& source : options_.filters) {
         if (!source.enabled) continue;
@@ -326,12 +348,9 @@ private:
       tls_client_->stop();
       tls_client_.reset();
     }
-    for (auto& entry : queries_) {
-      for (Attempt& attempt : entry.second.attempts) {
-        if (attempt.fd >= 0) close(attempt.fd);
-      }
-    }
+    for (auto& entry : queries_) closeQueryAttempts(entry.second);
     queries_.clear();
+    inflight_queries_.clear();
     for (auto& entry : tcp_conns_) close(entry.first);
     tcp_conns_.clear();
     if (udp_fd_ >= 0) {
@@ -579,6 +598,109 @@ private:
     return true;
   }
 
+  void eraseInflight(int qid, const string& key) {
+    const auto it = inflight_queries_.find(key);
+    if (it != inflight_queries_.end() && it->second == qid) inflight_queries_.erase(it);
+  }
+
+  void markAttemptActive(Attempt& attempt) {
+    if (!attempt.health_counted && attempt.upstream_index < upstream_health_.size()) {
+      ++upstream_health_[attempt.upstream_index].active;
+      attempt.health_counted = true;
+    }
+  }
+
+  void markAttemptInactive(Attempt& attempt) {
+    if (attempt.health_counted && attempt.upstream_index < upstream_health_.size()) {
+      UpstreamHealth& health = upstream_health_[attempt.upstream_index];
+      if (health.active > 0) --health.active;
+      attempt.health_counted = false;
+    }
+  }
+
+  void recordUpstreamSuccess(size_t index, double latency_ms) {
+    if (index >= upstream_health_.size()) return;
+    UpstreamHealth& health = upstream_health_[index];
+    health.consecutive_failures = 0;
+    health.cooldown_until = Clock::time_point{};
+    if (!health.has_sample) {
+      health.latency_ms = latency_ms;
+      health.has_sample = true;
+    } else {
+      health.latency_ms = health.latency_ms * 0.7 + latency_ms * 0.3;
+    }
+    if (health.latency_ms < 1.0) health.latency_ms = 1.0;
+    if (health.latency_ms > 60000.0) health.latency_ms = 60000.0;
+  }
+
+  void recordUpstreamFailure(size_t index) {
+    if (index >= upstream_health_.size()) return;
+    UpstreamHealth& health = upstream_health_[index];
+    if (health.consecutive_failures < 10) ++health.consecutive_failures;
+    const int shift = static_cast<int>(
+        std::min<uint32_t>(health.consecutive_failures > 0 ? health.consecutive_failures - 1 : 0,
+                           5));
+    const int cooldown_seconds = std::min(60, 2 << shift);
+    health.cooldown_until = Clock::now() + std::chrono::seconds(cooldown_seconds);
+  }
+
+  double upstreamScore(size_t index, Clock::time_point now) const {
+    const UpstreamHealth& health = upstream_health_[index];
+    const double latency = health.has_sample ? health.latency_ms : 100.0;
+    double score = (latency + 1.0) * (1.0 + static_cast<double>(health.active));
+    if (now < health.cooldown_until) {
+      const auto remaining =
+          std::chrono::duration_cast<std::chrono::milliseconds>(health.cooldown_until - now)
+              .count();
+      score += 1000000.0 + static_cast<double>(remaining);
+    }
+    return score;
+  }
+
+  vector<size_t> buildUpstreamOrder() {
+    vector<size_t> order;
+    const size_t count = options_.upstreams.size();
+    order.reserve(count);
+    for (size_t i = 0; i < count; ++i) order.push_back(i);
+    const size_t tie_start = round_robin_++;
+    const Clock::time_point now = Clock::now();
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      const double sa = upstreamScore(a, now);
+      const double sb = upstreamScore(b, now);
+      if (sa != sb) return sa < sb;
+      return ((a + tie_start) % count) < ((b + tie_start) % count);
+    });
+    return order;
+  }
+
+  void assignQueryUpstream(Query& query) {
+    if (options_.upstreams.empty()) return;
+    if (options_.upstream_mode == "load_balance" && options_.upstreams.size() > 1) {
+      query.upstream_order = buildUpstreamOrder();
+      query.start_upstream = query.upstream_order.front();
+      return;
+    }
+    query.start_upstream = round_robin_++ % options_.upstreams.size();
+  }
+
+  void cancelTlsAttempt(Attempt& attempt) {
+    if (attempt.tls_cancel) {
+      attempt.tls_cancel->store(true);
+      attempt.tls_cancel.reset();
+    }
+  }
+
+  void closeQueryAttempts(Query& query) {
+    for (Attempt& attempt : query.attempts) {
+      if (attempt.fd >= 0) {
+        close(attempt.fd);
+        attempt.fd = -1;
+      }
+      cancelTlsAttempt(attempt);
+      markAttemptInactive(attempt);
+    }
+  }
+
   void processTimeouts(const Clock::time_point& now) {
     struct ExpiredAttempt {
       int qid = 0;
@@ -628,6 +750,9 @@ private:
       close(attempt.fd);
       attempt.fd = -1;
     }
+    cancelTlsAttempt(attempt);
+    markAttemptInactive(attempt);
+    recordUpstreamFailure(attempt.upstream_index);
     attempt.tcp_send.clear();
     attempt.tcp_read.clear();
     attempt.state = Attempt::State::Failed;
@@ -691,12 +816,15 @@ private:
     attempt.tcp_got_len = false;
     attempt.tcp_expected = 0;
     attempt.state = Attempt::State::None;
+    attempt.started = Clock::now();
+    markAttemptActive(attempt);
 
     auto fail = [&](const string& message) {
       if (attempt.fd >= 0) {
         close(attempt.fd);
         attempt.fd = -1;
       }
+      markAttemptInactive(attempt);
       attempt.state = Attempt::State::None;
       attempt.tcp_send.clear();
       attempt.tcp_read.clear();
@@ -714,7 +842,9 @@ private:
       // The worker enforces timeout_ms; leave a small margin so the main
       // loop does not discard a job that is just finishing.
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms * 2 + 1000);
-      tls_client_->submit(qid, attempt.serial, attempt.upstream_index, std::move(request));
+      attempt.tls_cancel = std::make_shared<std::atomic<bool>>(false);
+      tls_client_->submit(qid, attempt.serial, attempt.upstream_index, std::move(request),
+                          attempt.tls_cancel);
       return true;
     }
 
@@ -782,7 +912,12 @@ private:
         finishServfail(qid);
         return;
       }
-      const size_t index = (query.start_upstream + query.next_upstream_count) % upstream_count;
+      size_t index = 0;
+      if (query.upstream_order.size() == upstream_count) {
+        index = query.upstream_order[query.next_upstream_count];
+      } else {
+        index = (query.start_upstream + query.next_upstream_count) % upstream_count;
+      }
       ++query.next_upstream_count;
       const size_t attempt_index = query.attempts.size();
       Attempt attempt;
@@ -798,6 +933,7 @@ private:
       if (attempt_index < current_query.attempts.size()) {
         current_query.attempts[attempt_index].state = Attempt::State::Failed;
       }
+      recordUpstreamFailure(index);
       if (!error.empty()) current_query.last_error = error;
       current_query.last_upstream = options_.upstreams[index].display;
     }
@@ -821,6 +957,7 @@ private:
       if (current == queries_.end()) return;
       Query& current_query = current->second;
       current_query.attempts[i].state = Attempt::State::Failed;
+      recordUpstreamFailure(current_query.attempts[i].upstream_index);
       if (!error.empty()) current_query.last_error = error;
       current_query.last_upstream =
           options_.upstreams[current_query.attempts[i].upstream_index].display;
@@ -1031,6 +1168,12 @@ private:
     }
 
     query.last_upstream = selected.display;
+    {
+      const auto attempt_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - attempt.started)
+              .count();
+      recordUpstreamSuccess(attempt.upstream_index, static_cast<double>(attempt_ms));
+    }
     if (options_.cache_entries > 0 && !truncated) {
       vector<TtlField> fields;
       uint32_t cache_ttl = 0;
@@ -1064,6 +1207,7 @@ private:
     if (it == queries_.end()) return;
     if (it->second.background) {
       const string key = it->second.cache_key;
+      closeQueryAttempts(it->second);
       queries_.erase(it);
       refreshing_keys_.erase(key);
       return;
@@ -1098,15 +1242,15 @@ private:
     if (it == queries_.end()) return;
     Query query = std::move(it->second);
     queries_.erase(it);
-    for (Attempt& attempt : query.attempts) {
-      if (attempt.fd >= 0) {
-        close(attempt.fd);
-        attempt.fd = -1;
-      }
-    }
+    closeQueryAttempts(query);
     if (query.background) {
       refreshing_keys_.erase(query.cache_key);
       return;
+    }
+    eraseInflight(qid, query.cache_key);
+    for (const QueryWaiter& waiter : query.waiters) {
+      replyClient(waiter.from_tcp, waiter.client_tcp_fd, waiter.client_addr, waiter.parsed,
+                  response);
     }
     replyClient(query.from_tcp, query.client_tcp_fd, query.client_addr, query.parsed,
                 std::move(response));
@@ -1234,6 +1378,28 @@ private:
       }
     }
 
+    const string coalesce_key(key_view);
+    const auto inflight = inflight_queries_.find(coalesce_key);
+    if (inflight != inflight_queries_.end()) {
+      auto existing = queries_.find(inflight->second);
+      if (existing != queries_.end() && !existing->second.background) {
+        if (from_tcp) {
+          auto conn = tcp_conns_.find(tcp_fd);
+          if (conn == tcp_conns_.end()) return;
+          conn->second.query_pending = true;
+          conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+        }
+        QueryWaiter waiter;
+        waiter.from_tcp = from_tcp;
+        waiter.client_tcp_fd = tcp_fd;
+        waiter.client_addr = client_addr;
+        waiter.parsed = parsed;
+        existing->second.waiters.push_back(waiter);
+        return;
+      }
+      inflight_queries_.erase(inflight);
+    }
+
     if (queries_.size() >= MAX_QUERIES) {
       QueryLogFields log;
       log.status = "failed";
@@ -1252,18 +1418,20 @@ private:
     query.client_id = parsed.id;
     query.parsed = parsed;
     query.request = std::move(request);
-    query.cache_key = string(key_view);
+    query.cache_key = coalesce_key;
     query.parallel = options_.upstream_mode == "parallel" && options_.upstreams.size() > 1;
-    query.start_upstream = round_robin_++ % options_.upstreams.size();
+    assignQueryUpstream(query);
     query.allow_rule = allow_rule;
     query.allow_rule_source = allow_rule_source;
     query.allow_rule_important = allow_rule_important;
     query.started = Clock::now();
     queries_.emplace(qid, std::move(query));
+    inflight_queries_[coalesce_key] = qid;
 
     if (from_tcp) {
       auto conn = tcp_conns_.find(tcp_fd);
       if (conn == tcp_conns_.end()) {
+        eraseInflight(qid, coalesce_key);
         queries_.erase(qid);
         return;
       }
@@ -1287,7 +1455,7 @@ private:
     query.request = std::move(request);
     query.cache_key = key;
     query.parallel = options_.upstream_mode == "parallel" && options_.upstreams.size() > 1;
-    query.start_upstream = round_robin_++ % options_.upstreams.size();
+    assignQueryUpstream(query);
     query.started = Clock::now();
     queries_.emplace(qid, std::move(query));
     startQueryAttempts(qid);
@@ -1349,15 +1517,46 @@ private:
   }
 
   void destroyTcpConn(int fd) {
+    auto same_fd = [fd](const QueryWaiter& waiter) {
+      return waiter.from_tcp && waiter.client_tcp_fd == fd;
+    };
     for (auto it = queries_.begin(); it != queries_.end();) {
-      if (it->second.from_tcp && it->second.client_tcp_fd == fd) {
-        for (Attempt& attempt : it->second.attempts) {
-          if (attempt.fd >= 0) close(attempt.fd);
+      Query& query = it->second;
+      if (query.from_tcp && query.client_tcp_fd == fd) {
+        bool promoted = false;
+        for (size_t i = 0; i < query.waiters.size(); ++i) {
+          if (same_fd(query.waiters[i])) continue;
+          QueryWaiter waiter = query.waiters[i];
+          query.waiters.erase(query.waiters.begin() + static_cast<std::ptrdiff_t>(i));
+          query.from_tcp = waiter.from_tcp;
+          query.client_tcp_fd = waiter.client_tcp_fd;
+          query.client_addr = waiter.client_addr;
+          query.client_id = waiter.parsed.id;
+          query.parsed = waiter.parsed;
+          if (query.from_tcp) {
+            auto conn = tcp_conns_.find(query.client_tcp_fd);
+            if (conn != tcp_conns_.end()) {
+              conn->second.query_pending = true;
+              conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+            }
+          }
+          promoted = true;
+          break;
         }
-        it = queries_.erase(it);
-      } else {
+        query.waiters.erase(std::remove_if(query.waiters.begin(), query.waiters.end(), same_fd),
+                            query.waiters.end());
+        if (!promoted) {
+          eraseInflight(it->first, query.cache_key);
+          closeQueryAttempts(query);
+          it = queries_.erase(it);
+          continue;
+        }
         ++it;
+        continue;
       }
+      query.waiters.erase(std::remove_if(query.waiters.begin(), query.waiters.end(), same_fd),
+                          query.waiters.end());
+      ++it;
     }
     auto it = tcp_conns_.find(fd);
     if (it != tcp_conns_.end()) {
@@ -1670,12 +1869,14 @@ private:
   uint32_t rng_state_ = 0;
   int next_query_id_ = 1;
   size_t round_robin_ = 0;
+  vector<UpstreamHealth> upstream_health_;
   uint64_t next_attempt_serial_ = 0;
   std::unordered_set<string> refreshing_keys_;
   vector<uint8_t> io_buf_;
   vector<pollfd> poll_fds_;
   vector<PollRef> poll_refs_;
   std::unordered_map<int, Query> queries_;
+  std::unordered_map<string, int> inflight_queries_;
   std::unordered_map<int, TcpConn> tcp_conns_;
   struct RuleFileStamp {
     time_t mtime = 0;
