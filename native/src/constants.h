@@ -29,8 +29,8 @@ inline std::string pathJoin(std::string_view dir, std::string_view name) {
 }
 
 // Binary versions.
-inline constexpr const char* AGHCTL_VERSION = "1.0.5";
-inline constexpr const char* AGHCORE_VERSION = "1.0.5";
+inline constexpr const char* AGHCTL_VERSION = "1.0.6";
+inline constexpr const char* AGHCORE_VERSION = "1.0.6";
 
 // Configuration defaults.
 inline constexpr const char* DEFAULT_UPSTREAM1 = "https://doh.pub/dns-query";
