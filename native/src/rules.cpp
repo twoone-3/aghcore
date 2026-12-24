@@ -25,13 +25,14 @@ struct RawRule {
   bool important = false;
   bool badfilter = false;
   bool glob = false;
+  bool domain_glob = false;
   uint32_t source_index = 0;
   string pattern;
 
   string key() const {
     string key = allow ? "A|" : "B|";
     key += important ? "1|" : "0|";
-    key += glob ? "G|" : "S|";
+    key += domain_glob ? "D|" : (glob ? "G|" : "S|");
     key += pattern;
     return key;
   }
@@ -97,7 +98,7 @@ void parseRuleLine(const string& raw_line, uint32_t source_index, vector<RawRule
         string domain = line.substr(pos, end - pos);
         pos = end;
         if (domain.empty()) continue;
-        if (domain.find_first_of("*/|^@$") != string::npos) {
+        if (domain.find_first_of("*?/|^@$") != string::npos) {
           ++skipped;
           continue;
         }
@@ -155,15 +156,41 @@ void parseRuleLine(const string& raw_line, uint32_t source_index, vector<RawRule
     }
   }
 
-  if (startsWith(rule, "||") && rule.size() >= 4 && rule.back() == '^') {
-    string domain = rule.substr(2, rule.size() - 3);
-    if (domain.find_first_of("*/ \t\r\n") != string::npos || !validRulePattern(domain)) {
+  if (startsWith(rule, "||") && rule.size() > 2) {
+    string pattern = rule.substr(2);
+    const bool end_caret = pattern.back() == '^';
+    if (end_caret) pattern.pop_back();
+    if (pattern.empty()) {
       ++skipped;
       return;
     }
-    domain = toLowerAscii(domain);
-    while (!domain.empty() && domain.back() == '.') domain.pop_back();
-    if (domain.empty()) {
+    if (pattern.contains('*') || pattern.contains('?')) {
+      if (pattern.find_first_of("/ \t\r\n|^@") != string::npos || !validRulePattern(pattern)) {
+        ++skipped;
+        return;
+      }
+      RawRule entry;
+      entry.allow = allow;
+      entry.important = important;
+      entry.badfilter = badfilter;
+      entry.glob = true;
+      entry.domain_glob = true;
+      entry.source_index = source_index;
+      entry.pattern = toLowerAscii(pattern);
+      out.push_back(std::move(entry));
+      return;
+    }
+    if (!end_caret) {
+      ++skipped;
+      return;
+    }
+    if (pattern.find_first_of("*/ \t\r\n") != string::npos || !validRulePattern(pattern)) {
+      ++skipped;
+      return;
+    }
+    pattern = toLowerAscii(pattern);
+    while (!pattern.empty() && pattern.back() == '.') pattern.pop_back();
+    if (pattern.empty()) {
       ++skipped;
       return;
     }
@@ -171,15 +198,16 @@ void parseRuleLine(const string& raw_line, uint32_t source_index, vector<RawRule
     entry.allow = allow;
     entry.important = important;
     entry.badfilter = badfilter;
-    entry.glob = false;
     entry.source_index = source_index;
-    entry.pattern = std::move(domain);
+    entry.pattern = std::move(pattern);
     out.push_back(std::move(entry));
     return;
   }
 
-  if (rule.contains('*')) {
-    if (rule.find_first_of("/ \t\r\n|^@") != string::npos || !validRulePattern(rule)) {
+  if (rule.contains('*') || rule.contains('?')) {
+    if (!rule.empty() && rule.back() == '^') rule.pop_back();
+    if (rule.empty() || rule.find_first_of("/ \t\r\n|^@") != string::npos ||
+        !validRulePattern(rule)) {
       ++skipped;
       return;
     }
@@ -203,7 +231,11 @@ void parseRuleLine(const string& raw_line, uint32_t source_index, vector<RawRule
 string RuleMatchInfo::ruleText() const {
   if (!matched) return {};
   string out = allow ? "@@" : "";
-  if (glob) {
+  if (domain_glob) {
+    out += "||";
+    out += pattern;
+    out += "^";
+  } else if (glob) {
     out += pattern;
   } else {
     out += "||";
@@ -214,15 +246,28 @@ string RuleMatchInfo::ruleText() const {
   return out;
 }
 
-bool PatternGroup::match(string_view qname, bool& glob, string& pattern,
+bool PatternGroup::match(string_view qname, bool& glob, bool& domain_glob, string& pattern,
                          uint32_t& source) const {
   auto match_suffix = [&](string_view candidate) -> bool {
     const auto it = suffixes.find(candidate);
     if (it == suffixes.end()) return false;
     glob = false;
+    domain_glob = false;
     pattern.assign(candidate.data(), candidate.size());
     source = it->second;
     return true;
+  };
+  auto match_domain_glob = [&](string_view candidate) -> bool {
+    for (const auto& entry : domain_globs) {
+      if (globMatch(entry.first, candidate)) {
+        glob = true;
+        domain_glob = true;
+        pattern = entry.first;
+        source = entry.second;
+        return true;
+      }
+    }
+    return false;
   };
   if (match_suffix(qname)) return true;
   size_t dot = qname.find('.');
@@ -230,9 +275,16 @@ bool PatternGroup::match(string_view qname, bool& glob, string& pattern,
     if (match_suffix(qname.substr(dot + 1))) return true;
     dot = qname.find('.', dot + 1);
   }
+  if (match_domain_glob(qname)) return true;
+  dot = qname.find('.');
+  while (dot != string_view::npos) {
+    if (match_domain_glob(qname.substr(dot + 1))) return true;
+    dot = qname.find('.', dot + 1);
+  }
   for (const auto& entry : globs) {
     if (globMatch(entry.first, qname)) {
       glob = true;
+      domain_glob = false;
       pattern = entry.first;
       source = entry.second;
       return true;
@@ -246,14 +298,16 @@ bool RuleSet::match(string_view qname, RuleMatchInfo& info) const {
   if (qname.empty()) return false;
   auto apply = [&](const PatternGroup& group, bool allow, bool important) -> bool {
     bool glob = false;
+    bool domain_glob = false;
     string pattern;
     uint32_t source = 0;
-    if (!group.match(qname, glob, pattern, source)) return false;
+    if (!group.match(qname, glob, domain_glob, pattern, source)) return false;
     info.matched = true;
     info.blocked = !allow;
     info.allow = allow;
     info.important = important;
     info.glob = glob;
+    info.domain_glob = domain_glob;
     info.source_index = source;
     info.pattern = std::move(pattern);
     return true;
@@ -272,10 +326,12 @@ const string& RuleSet::sourceName(uint32_t source_index) const {
 }
 
 size_t RuleSet::size() const {
-  return allow_normal.suffixes.size() + allow_normal.globs.size() +
-         allow_important.suffixes.size() + allow_important.globs.size() +
-         block_normal.suffixes.size() + block_normal.globs.size() +
-         block_important.suffixes.size() + block_important.globs.size();
+  return allow_normal.suffixes.size() + allow_normal.domain_globs.size() +
+         allow_normal.globs.size() + allow_important.suffixes.size() +
+         allow_important.domain_globs.size() + allow_important.globs.size() +
+         block_normal.suffixes.size() + block_normal.domain_globs.size() +
+         block_normal.globs.size() + block_important.suffixes.size() +
+         block_important.domain_globs.size() + block_important.globs.size();
 }
 
 bool loadRulesFiles(const vector<string>& paths, RuleSet& rules, string& error) {
@@ -322,7 +378,9 @@ bool loadRulesFiles(const vector<string>& paths, RuleSet& rules, string& error) 
     } else {
       group = rule.important ? &rules.block_important : &rules.block_normal;
     }
-    if (rule.glob) {
+    if (rule.domain_glob) {
+      group->domain_globs.emplace_back(rule.pattern, rule.source_index);
+    } else if (rule.glob) {
       group->globs.emplace_back(rule.pattern, rule.source_index);
     } else {
       group->suffixes.insert({rule.pattern, rule.source_index});

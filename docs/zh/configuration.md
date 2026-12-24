@@ -103,7 +103,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | `cache_optimistic` | `true` | 缓存过期后 1 小时内可返回 TTL=0 的旧结果并后台刷新 |
 | `filter_interval` | `86400` | 更新源默认间隔（秒，`0..2592000`）；`0` 关闭所有自动更新 |
 
-支持规则语法：`||domain^`、`*substring*` / `*glob*`、`@@` 例外、hosts 行 `0.0.0.0 domain`、`$important`、`$badfilter`。DoH 使用 TLS 1.2/1.3 + HTTP/2（ALPN `h2`），不会回退 HTTP/1.1；TLS 证书校验使用 `SSL_CERT_DIR` 或 Android 系统 CA。
+支持规则语法：`||domain^`（含 `||domain*^` / `||domain?^` 域名通配符）、`*substring*` / `*glob*`、`@@` 例外、hosts 行 `0.0.0.0 domain`、`$important`、`$badfilter`。DoH 使用 TLS 1.2/1.3 + HTTP/2（ALPN `h2`），不会回退 HTTP/1.1；TLS 证书校验使用 `SSL_CERT_DIR` 或 Android 系统 CA。
 
 ## `aghcore.filters` 规则更新源
 

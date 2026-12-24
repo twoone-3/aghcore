@@ -103,7 +103,7 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 | `cache_optimistic` | `true` | Serve stale entries with TTL 0 for up to 1 hour while refreshing in the background |
 | `filter_interval` | `86400` | Default update interval in seconds (`0..2592000`); `0` disables all automatic updates |
 
-Supported rules: `||domain^`, `*substring*` / `*glob*`, `@@` exceptions, hosts lines `0.0.0.0 domain`, `$important`, `$badfilter`. DoH uses TLS 1.2/1.3 + HTTP/2 (ALPN `h2`) and never falls back to HTTP/1.1; TLS verification uses `SSL_CERT_DIR` or Android system CA.
+Supported rules: `||domain^` (including `||domain*^` / `||domain?^` domain globs), `*substring*` / `*glob*`, `@@` exceptions, hosts lines `0.0.0.0 domain`, `$important`, `$badfilter`. DoH uses TLS 1.2/1.3 + HTTP/2 (ALPN `h2`) and never falls back to HTTP/1.1; TLS verification uses `SSL_CERT_DIR` or Android system CA.
 
 ## `aghcore.filters` Rule Update Sources
 

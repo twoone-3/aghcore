@@ -14,7 +14,7 @@ AGH Core 是一个面向 Android root 环境的轻量 DNS 过滤转发核心模�
 - 本地 UDP/TCP DNS 核心，监听 `127.0.0.1:5591` 和 `[::1]:5591`（端口可配置）
 - 支持 UDP/TCP 上游、DoT（TLS 1.2/1.3）和 DoH（HTTP/2，ALPN `h2`，无 HTTP/1.1 回退）
 - 默认 `load_balance` 按健康和延迟自适应负载均衡，另支持 `round_robin` 顺序轮询失败切换和 `parallel` 并行竞速
-- 支持 `||domain^`、`*glob*`、`@@` 例外、hosts 行、`$important`、`$badfilter`
+- 支持 `||domain^`、`||domain*^` / `||domain?^` 域名通配符、`*glob*`、`@@` 例外、hosts 行、`$important`、`$badfilter`
 - 支持多个规则更新源（`aghcore.filters`），各自独立定时、重试和启用
 - 正向缓存、带 SOA 的负缓存和乐观缓存
 - `agh.json` 统一配置，由项目内置 JSON 库解析，`aghctl config` 支持校验和规范化写回
