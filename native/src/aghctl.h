@@ -8,6 +8,7 @@ namespace agh {
 
 inline constexpr const char* CORE_NAME = "aghcore";
 
+bool isCoreRunning();
 std::string configPath();
 bool loadConfig(Config& cfg, std::string& error);
 void setTimezone(const Config& cfg);

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -177,6 +178,27 @@ bool findAghPid(int& pid) {
   return true;
 }
 
+bool readCorePidFile(int& pid) {
+  string text;
+  if (!readFile(CORE_PID_PATH, text)) return false;
+  text = trim(text);
+  if (text.empty() || !isDigitString(text)) return false;
+  errno = 0;
+  char* end = nullptr;
+  const long value = std::strtol(text.c_str(), &end, 10);
+  if (errno != 0 || end == text.c_str() || *end != '\0' || value <= 0 || value > INT_MAX) {
+    return false;
+  }
+  pid = static_cast<int>(value);
+  return true;
+}
+
+vector<int> findCorePids() {
+  int pid = 0;
+  if (readCorePidFile(pid) && isAghPid(pid)) return {pid};
+  return findAghPids();
+}
+
 void moveToSystemCgroup() {
   const char* files[] = {
       "/sys/fs/cgroup/cgroup.procs",     "/dev/memcg/system/cgroup.procs",
@@ -291,15 +313,18 @@ bool resolveIds(const Config& cfg, uid_t& uid, gid_t& gid, string& error) {
 
 int cmdStart(const Config& cfg) {
   moveToSystemCgroup();
+  unlink(STOP_MARKER_PATH);
 
   const string selected = coreName(cfg);
 
   int existing_pid = 0;
   if (findAghPid(existing_pid)) {
+    writeFileAtomic(CORE_PID_PATH, to_string(existing_pid) + "\n", 0644);
     const string suffix = " [PID: " + to_string(existing_pid) + "]";
     logMsg(cfg, selected + " is already running" + suffix, selected + " 已经在运行" + suffix);
     return 0;
   }
+  unlink(CORE_PID_PATH);
 
   setenv("SSL_CERT_DIR", "/system/etc/security/cacerts/", 1);
   setenv("TZ", cfg.timezone.c_str(), 1);
@@ -375,6 +400,7 @@ int cmdStart(const Config& cfg) {
     cmdDebug(cfg);
     return 1;
   }
+  writeFileAtomic(CORE_PID_PATH, to_string(core_pid) + "\n", 0644);
   if (!cfg.enable_iptables) {
     const string pid_suffix = " [PID: " + to_string(core_pid) + "]";
     logMsg(cfg, "🟢 " + selected + " is running" + pid_suffix + " (iptables: disabled)",
@@ -423,6 +449,9 @@ int cmdStart(const Config& cfg) {
 }
 
 int cmdStop(const Config& cfg) {
+  mkdirP(RUN_DIR);
+  const int marker = open(STOP_MARKER_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (marker >= 0) close(marker);
   cmdIptables(cfg, false);
 
   const vector<int> pids = findAghPids();
@@ -444,6 +473,7 @@ int cmdStop(const Config& cfg) {
     logMsg(cfg, "🔴 " + coreName(cfg) + " is not running", "🔴 " + coreName(cfg) + " 未在运行");
   }
 
+  unlink(CORE_PID_PATH);
   updateDescription(cfg, "🔴 Stopped", "🔴 已停止");
   return 0;
 }
@@ -456,7 +486,7 @@ int cmdToggle(const Config& cfg) {
 // ---------------------------------------------------------------- status / logs / config
 
 int cmdStatus(const Config& cfg, bool json, bool brief) {
-  const vector<int> pids = findAghPids();
+  const vector<int> pids = findCorePids();
   const bool running = !pids.empty();
   const bool dns_ready = running && isDnsListening(cfg.redir_port);
   const string pid_json = running ? to_string(pids.front()) : "null";
@@ -686,6 +716,8 @@ int cmdVersion() {
 }
 
 // ---------------------------------------------------------------- public loaders
+
+bool isCoreRunning() { return !findCorePids().empty(); }
 
 string configPath() {
   const char* path = std::getenv("AGH_CONFIG");

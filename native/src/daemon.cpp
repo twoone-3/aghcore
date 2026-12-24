@@ -2,9 +2,12 @@
 #include "constants.h"
 #include "runtime.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <string>
 #include <sys/file.h>
@@ -105,13 +108,25 @@ int cmdDaemon(const Config& cfg) {
     return 1;
   }
 
+  using Clock = std::chrono::steady_clock;
+  const auto stopMarkerExists = []() { return access(STOP_MARKER_PATH, F_OK) == 0; };
+
   bool disabled = moduleDisabled();
+  bool core_was_running = false;
+  int crash_count = 0;
+  Clock::time_point running_since{};
+  Clock::time_point next_restart{};
   if (disabled) {
     cmdStop(cfg);
+  } else if (cmdStart(cfg) == 0) {
+    core_was_running = true;
+    running_since = Clock::now();
   } else {
-    cmdStart(cfg);
+    crash_count = 1;
+    next_restart = Clock::now() + std::chrono::seconds(10);
   }
 
+  Clock::time_point next_watchdog = Clock::now() + std::chrono::seconds(10);
   char buffer[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
   while (!g_stop) {
     if (g_child) {
@@ -119,41 +134,104 @@ int cmdDaemon(const Config& cfg) {
       reapChildren();
     }
 
-    const ssize_t count = read(inotify_fd, buffer, sizeof buffer);
-    if (count < 0) {
-      if (errno == EINTR) {
-        if (g_child) {
-          g_child = 0;
-          reapChildren();
-        }
-        continue;
-      }
+    struct pollfd pfd{};
+    pfd.fd = inotify_fd;
+    pfd.events = POLLIN;
+    const int poll_rc = poll(&pfd, 1, 10000);
+    if (poll_rc < 0) {
+      if (errno == EINTR) continue;
       break;
     }
-    if (count == 0) continue;
 
-    bool changed = false;
-    for (char* p = buffer; p < buffer + count;) {
-      const struct inotify_event* event = reinterpret_cast<const struct inotify_event*>(p);
+    if (poll_rc > 0 && (pfd.revents & POLLIN)) {
+      const ssize_t count = read(inotify_fd, buffer, sizeof buffer);
+      if (count < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      bool changed = false;
+      for (char* p = buffer; p < buffer + count;) {
+        const struct inotify_event* event = reinterpret_cast<const struct inotify_event*>(p);
 
-      if (event->mask & IN_IGNORED) {
-        g_stop = 1;
-      } else if (event->len > 0 && strcmp(event->name, "disable") == 0) {
-        changed = true;
+        if (event->mask & IN_IGNORED) {
+          g_stop = 1;
+        } else if (event->len > 0 && strcmp(event->name, "disable") == 0) {
+          changed = true;
+        }
+
+        p += sizeof(struct inotify_event) + event->len;
       }
 
-      p += sizeof(struct inotify_event) + event->len;
+      if (changed) {
+        const bool now_disabled = moduleDisabled();
+        if (now_disabled != disabled) {
+          disabled = now_disabled;
+          if (disabled) {
+            cmdStop(cfg);
+            core_was_running = false;
+          } else {
+            crash_count = 0;
+            next_restart = Clock::time_point{};
+            if (cmdStart(cfg) == 0) {
+              core_was_running = true;
+              running_since = Clock::now();
+            } else {
+              core_was_running = false;
+              crash_count = 1;
+              next_restart = Clock::now() + std::chrono::seconds(10);
+            }
+          }
+        }
+      }
     }
 
-    if (changed) {
-      const bool now_disabled = moduleDisabled();
-      if (now_disabled != disabled) {
-        disabled = now_disabled;
-        if (disabled) {
-          cmdStop(cfg);
-        } else {
-          cmdStart(cfg);
-        }
+    if (disabled) continue;
+    const Clock::time_point now = Clock::now();
+    if (now < next_watchdog) continue;
+    next_watchdog = now + std::chrono::seconds(10);
+
+    if (stopMarkerExists()) {
+      core_was_running = false;
+      continue;
+    }
+
+    if (isCoreRunning()) {
+      if (!core_was_running) {
+        core_was_running = true;
+        running_since = now;
+        crash_count = 0;
+      } else if (now - running_since > std::chrono::seconds(60)) {
+        crash_count = 0;
+      }
+      continue;
+    }
+
+    if (core_was_running) {
+      core_was_running = false;
+      const bool healthy_before = now - running_since > std::chrono::seconds(60);
+      if (cfg.enable_iptables) cmdIptables(cfg, false);
+      logMsg(cfg, "aghcore exited unexpectedly; removed DNS redirect and scheduling restart",
+             "aghcore 异常退出；已移除 DNS 重定向并准备重启");
+      if (healthy_before) crash_count = 0;
+      const int shift = crash_count > 0 ? (crash_count - 1 < 4 ? crash_count - 1 : 4) : 0;
+      const int delay = crash_count == 0 ? 1 : (5 << shift);
+      const int capped = delay > 60 ? 60 : delay;
+      ++crash_count;
+      next_restart = now + std::chrono::seconds(capped);
+    }
+
+    if (now >= next_restart) {
+      logMsg(cfg, "restarting aghcore (attempt " + std::to_string(crash_count) + ")",
+             "正在重启 aghcore（第 " + std::to_string(crash_count) + " 次尝试）");
+      if (cmdStart(cfg) == 0) {
+        core_was_running = true;
+        running_since = Clock::now();
+      } else {
+        core_was_running = false;
+        const int shift = crash_count > 1 ? (crash_count - 1 < 4 ? crash_count - 1 : 4) : 0;
+        const int delay = std::min(60, 5 << shift);
+        next_restart = Clock::now() + std::chrono::seconds(delay);
+        ++crash_count;
       }
     }
   }

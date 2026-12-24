@@ -54,6 +54,30 @@ volatile sig_atomic_t g_reload = 0;
 void onStopSignal(int) { g_stop = 1; }
 void onReloadSignal(int) { g_reload = 1; }
 
+void onFatalSignal(int signal_number) {
+  const char prefix[] = "fatal signal ";
+  char digits[16];
+  size_t len = 0;
+  unsigned value = static_cast<unsigned>(signal_number);
+  if (value == 0) {
+    digits[len++] = '0';
+  } else {
+    char reversed[12];
+    size_t count = 0;
+    while (value > 0 && count < sizeof reversed) {
+      reversed[count++] = static_cast<char>('0' + value % 10);
+      value /= 10;
+    }
+    while (count > 0) digits[len++] = reversed[--count];
+  }
+  digits[len++] = '\n';
+  const ssize_t ignored1 = write(STDERR_FILENO, prefix, sizeof prefix - 1);
+  const ssize_t ignored2 = write(STDERR_FILENO, digits, len);
+  (void)ignored1;
+  (void)ignored2;
+  _exit(128 + signal_number);
+}
+
 void installSignalHandlers() {
   struct sigaction stop_action{};
   stop_action.sa_handler = onStopSignal;
@@ -70,6 +94,13 @@ void installSignalHandlers() {
   ignore_action.sa_handler = SIG_IGN;
   sigemptyset(&ignore_action.sa_mask);
   sigaction(SIGPIPE, &ignore_action, nullptr);
+
+  struct sigaction fatal_action{};
+  fatal_action.sa_handler = onFatalSignal;
+  sigemptyset(&fatal_action.sa_mask);
+  for (const int signal_number : {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE}) {
+    sigaction(signal_number, &fatal_action, nullptr);
+  }
 }
 
 string endpointText(const sockaddr_in& endpoint) {

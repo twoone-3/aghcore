@@ -16,6 +16,8 @@ inline constexpr const char* RUN_DIR = "/data/adb/aghcore/run";
 inline constexpr const char* BACKUP_DIR = "/data/adb/aghcore/backups";
 inline constexpr const char* MODULE_DIR = "/data/adb/modules/aghcore";
 inline constexpr const char* USER_RULES_PATH = "/data/adb/aghcore/data/user-rules.txt";
+inline constexpr const char* STOP_MARKER_PATH = "/data/adb/aghcore/run/stopped";
+inline constexpr const char* CORE_PID_PATH = "/data/adb/aghcore/run/aghcore.pid";
 
 inline std::string pathJoin(std::string_view dir, std::string_view name) {
   std::string out;
