@@ -168,16 +168,26 @@
                     </span>
                 </label>
 
-                <div class="field">
+                <div class="field filter-sources-field">
                     <span class="label" data-i18n="aghcore.filters">Rule Update Sources</span>
-                    <div id="filter-list" class="filter-list"></div>
+                    <div class="filter-table-wrap">
+                        <table class="filter-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="aghcore.filter_enabled">Enabled</th>
+                                    <th data-i18n="aghcore.filter_name">Name</th>
+                                    <th data-i18n="aghcore.filter_url_label">Rule URL</th>
+                                    <th data-i18n="aghcore.filter_interval_short">Interval (s)</th>
+                                    <th data-i18n="aghcore.filter_actions">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="filter-list"></tbody>
+                        </table>
+                    </div>
                     <button type="button" class="btn btn-secondary btn-compact" id="btn-add-filter"
                             data-i18n="aghcore.filter_add">
                         Add Source
                     </button>
-                    <span class="desc" data-i18n="aghcore.filters_desc">
-                        HTTPS sources saved as the aghcore.filters array in agh.json
-                    </span>
                 </div>
             </section>
 
@@ -231,16 +241,15 @@
             <section class="card">
                 <h2 data-i18n="history.title">Request History</h2>
 
-                <label class="field">
-                    <span class="label" data-i18n="history.search">Search</span>
-                    <input type="text" class="input" id="history-search"
-                           data-i18n-placeholder="history.search_placeholder"
-                           placeholder="domain, client, rule"
-                           autocapitalize="off" autocomplete="off" spellcheck="false">
-                </label>
-
-                <div class="history-filters">
-                    <label class="field">
+                <div class="history-toolbar">
+                    <label class="toolbar-field history-search-field">
+                        <span class="label" data-i18n="history.search">Search</span>
+                        <input type="text" class="input" id="history-search"
+                               data-i18n-placeholder="history.search_placeholder"
+                               placeholder="domain, client, rule"
+                               autocapitalize="off" autocomplete="off" spellcheck="false">
+                    </label>
+                    <label class="toolbar-field">
                         <span class="label" data-i18n="history.status">Status</span>
                         <select class="input" id="history-status">
                             <option value="" data-i18n="history.all">All</option>
@@ -250,7 +259,7 @@
                             <option value="failed" data-i18n="history.failed">Failed</option>
                         </select>
                     </label>
-                    <label class="field">
+                    <label class="toolbar-field">
                         <span class="label" data-i18n="history.type">Type</span>
                         <select class="input" id="history-type">
                             <option value="" data-i18n="history.all">All</option>
@@ -265,17 +274,16 @@
                             <option value="OTHER">OTHER</option>
                         </select>
                     </label>
-                </div>
-
-                <div class="btn-row">
-                    <button type="button" class="btn btn-primary btn-sm" id="btn-history-search"
-                            data-i18n="history.search_btn">
-                        Search
-                    </button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-history-refresh"
-                            data-i18n="history.refresh">
-                        Refresh
-                    </button>
+                    <div class="history-toolbar-actions">
+                        <button type="button" class="btn btn-primary btn-sm" id="btn-history-search"
+                                data-i18n="history.search_btn">
+                            Search
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-history-refresh"
+                                data-i18n="history.refresh">
+                            Refresh
+                        </button>
+                    </div>
                 </div>
 
                 <div id="history-summary" class="desc"></div>
@@ -344,6 +352,47 @@
             </section>
         </div>
     </main>
+
+    <dialog id="filter-dialog" class="modal">
+        <form id="filter-form">
+            <h3 id="filter-dialog-title" class="modal-title">Edit Source</h3>
+            <label class="field">
+                <span class="label" data-i18n="aghcore.filter_name">Name</span>
+                <input type="text" class="input" id="filter-edit-name" required
+                       autocapitalize="off" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field">
+                <span class="label" data-i18n="aghcore.filter_url_label">Rule URL</span>
+                <input type="text" class="input" id="filter-edit-url" required
+                       placeholder="https://..."
+                       autocapitalize="off" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field">
+                <span class="label" data-i18n="aghcore.filter_interval_short">Interval (s)</span>
+                <input type="number" class="input" id="filter-edit-interval" min="0" inputmode="numeric"
+                       data-i18n-placeholder="aghcore.filter_interval_placeholder" placeholder="Global">
+                <span class="desc" data-i18n="aghcore.filter_interval_desc">
+                    Leave empty to use the global default interval
+                </span>
+            </label>
+            <label class="row modal-row">
+                <span>
+                    <span class="row-title" data-i18n="aghcore.filter_enabled">Enabled</span>
+                </span>
+                <input type="checkbox" class="checkbox" id="filter-edit-enabled">
+            </label>
+            <div class="btn-row modal-actions">
+                <button type="button" class="btn btn-secondary" id="filter-edit-cancel"
+                        data-i18n="aghcore.filter_cancel">
+                    Cancel
+                </button>
+                <button type="submit" class="btn btn-primary" id="filter-edit-save"
+                        data-i18n="aghcore.filter_save">
+                    Save
+                </button>
+            </div>
+        </form>
+    </dialog>
 
     <script src="./assets/locales/en.js"></script>
     <script src="./assets/locales/zh.js"></script>

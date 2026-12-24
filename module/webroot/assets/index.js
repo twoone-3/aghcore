@@ -63,70 +63,114 @@
         return path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), conf);
     }
 
-    function filterRow(filter) {
-        const row = document.createElement('div');
-        row.className = 'filter-row';
+    let filterItems = [];
+    let editingFilterIndex = -1;
 
-        const enabled = document.createElement('input');
-        enabled.type = 'checkbox';
-        enabled.className = 'checkbox';
-        enabled.dataset.role = 'enabled';
-        enabled.checked = filter.enabled !== false;
-        enabled.title = t('aghcore.filter_enabled');
+    function normalizeFilter(filter) {
+        return {
+            name: String(filter && filter.name || ''),
+            url: String(filter && filter.url || ''),
+            enabled: !filter || filter.enabled !== false,
+            interval: Math.max(0, Math.trunc(Number(filter && filter.interval) || 0))
+        };
+    }
 
-        const name = document.createElement('input');
-        name.type = 'text';
-        name.className = 'input';
-        name.dataset.role = 'name';
-        name.placeholder = t('aghcore.filter_name');
-        name.spellcheck = false;
-        name.value = filter.name || '';
-
-        const url = document.createElement('input');
-        url.type = 'text';
-        url.className = 'input';
-        url.dataset.role = 'url';
-        url.placeholder = t('aghcore.filter_url');
-        url.spellcheck = false;
-        url.value = filter.url || '';
-
-        const interval = document.createElement('input');
-        interval.type = 'number';
-        interval.className = 'input';
-        interval.dataset.role = 'interval';
-        interval.placeholder = t('aghcore.filter_interval');
-        interval.min = '0';
-        interval.value = filter.interval > 0 ? String(filter.interval) : '';
-
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'btn btn-secondary btn-compact';
-        remove.textContent = '×';
-        remove.title = t('aghcore.filter_remove');
-        remove.onclick = () => row.remove();
-
-        row.append(enabled, name, url, interval, remove);
-        return row;
+    function openFilterDialog(index) {
+        const dialog = $('filter-dialog');
+        const form = $('filter-form');
+        if (!dialog || !form) return;
+        const item = index >= 0 && index < filterItems.length
+            ? filterItems[index]
+            : { name: '', url: '', enabled: true, interval: 0 };
+        editingFilterIndex = index >= 0 ? index : -1;
+        $('filter-dialog-title').textContent = t(index >= 0 ? 'aghcore.filter_edit_title' : 'aghcore.filter_add');
+        $('filter-edit-name').value = item.name;
+        $('filter-edit-url').value = item.url;
+        $('filter-edit-interval').value = item.interval > 0 ? String(item.interval) : '';
+        $('filter-edit-enabled').checked = item.enabled !== false;
+        if (dialog.open) dialog.close();
+        dialog.showModal();
+        setTimeout(() => $('filter-edit-name') && $('filter-edit-name').focus(), 0);
     }
 
     function renderFilters(filters) {
         if (!elements.filterList) return;
+        filterItems = (filters || []).map(normalizeFilter);
+        renderFilterTable();
+    }
+
+    function renderFilterTable() {
+        if (!elements.filterList) return;
         elements.filterList.replaceChildren();
-        for (const filter of filters || []) elements.filterList.appendChild(filterRow(filter));
+        if (!filterItems.length) {
+            const emptyRow = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 5;
+            cell.className = 'filter-empty';
+            cell.textContent = t('aghcore.filter_empty');
+            emptyRow.appendChild(cell);
+            elements.filterList.appendChild(emptyRow);
+            return;
+        }
+        filterItems.forEach((item, index) => {
+            const row = document.createElement('tr');
+
+            const enabledCell = document.createElement('td');
+            enabledCell.className = 'filter-enabled-cell';
+            const enabled = document.createElement('input');
+            enabled.type = 'checkbox';
+            enabled.className = 'checkbox';
+            enabled.checked = item.enabled !== false;
+            enabled.title = t('aghcore.filter_enabled');
+            enabled.onchange = () => {
+                item.enabled = enabled.checked;
+            };
+            enabledCell.appendChild(enabled);
+
+            const nameCell = document.createElement('td');
+            nameCell.className = 'filter-name-cell';
+            nameCell.textContent = item.name || '-';
+
+            const urlCell = document.createElement('td');
+            urlCell.className = 'filter-url-cell';
+            urlCell.textContent = item.url || '-';
+            urlCell.title = item.url || '';
+
+            const intervalCell = document.createElement('td');
+            intervalCell.className = 'filter-interval-cell';
+            intervalCell.textContent = item.interval > 0
+                ? String(item.interval)
+                : t('aghcore.filter_interval_placeholder');
+
+            const actionsCell = document.createElement('td');
+            actionsCell.className = 'filter-actions-cell';
+            const edit = document.createElement('button');
+            edit.type = 'button';
+            edit.className = 'btn btn-secondary filter-icon-btn';
+            edit.title = t('aghcore.filter_edit');
+            edit.setAttribute('aria-label', t('aghcore.filter_edit'));
+            edit.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>';
+            edit.onclick = () => openFilterDialog(index);
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'btn btn-danger filter-icon-btn';
+            remove.title = t('aghcore.filter_delete');
+            remove.setAttribute('aria-label', t('aghcore.filter_delete'));
+            remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>';
+            remove.onclick = () => {
+                if (!window.confirm(t('aghcore.filter_confirm_delete').replace('{name}', item.name || ''))) return;
+                filterItems.splice(index, 1);
+                renderFilterTable();
+            };
+            actionsCell.append(edit, remove);
+
+            row.append(enabledCell, nameCell, urlCell, intervalCell, actionsCell);
+            elements.filterList.appendChild(row);
+        });
     }
 
     function collectFilters() {
-        if (!elements.filterList) return [];
-        const filters = [];
-        for (const row of elements.filterList.children) {
-            const enabled = row.querySelector('[data-role="enabled"]').checked;
-            const name = row.querySelector('[data-role="name"]').value.trim();
-            const url = row.querySelector('[data-role="url"]').value.trim();
-            const intervalText = row.querySelector('[data-role="interval"]').value.trim();
-            const interval = intervalText ? Number(intervalText) : 0;
-            filters.push({ name, url, enabled, interval });
-        }
-        return filters;
+        return filterItems.map(normalizeFilter);
     }
 
     function filtersJson(filters) {
@@ -139,8 +183,37 @@
     }
 
     if (elements.addFilter) {
-        elements.addFilter.onclick = () => {
-            elements.filterList.appendChild(filterRow({ name: '', url: '', enabled: true, interval: 0 }));
+        elements.addFilter.onclick = () => openFilterDialog(-1);
+    }
+
+    if ($('filter-form')) {
+        $('filter-form').addEventListener('submit', (event) => {
+            event.preventDefault();
+            const name = $('filter-edit-name').value.trim();
+            const url = $('filter-edit-url').value.trim();
+            const intervalText = $('filter-edit-interval').value.trim();
+            const item = normalizeFilter({
+                name,
+                url,
+                enabled: $('filter-edit-enabled').checked,
+                interval: intervalText ? Number(intervalText) : 0
+            });
+            if (!item.name || !item.url) {
+                showToast(t('toast.save_failed'));
+                return;
+            }
+            if (editingFilterIndex >= 0 && editingFilterIndex < filterItems.length) {
+                filterItems[editingFilterIndex] = item;
+            } else {
+                filterItems.push(item);
+            }
+            const dialog = $('filter-dialog');
+            if (dialog && dialog.open) dialog.close();
+            renderFilterTable();
+        });
+        $('filter-edit-cancel').onclick = () => {
+            const dialog = $('filter-dialog');
+            if (dialog && dialog.open) dialog.close();
         };
     }
 
@@ -682,6 +755,8 @@
         if (elements.logContent.textContent === t("toast.no_logs")) {
             elements.logContent.textContent = t("logs.waiting");
         }
+
+        renderFilterTable();
 
         if (currentTab === "history") {
             renderHistory();
