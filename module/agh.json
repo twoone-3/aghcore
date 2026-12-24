@@ -2,8 +2,8 @@
     "aghcore": {
         "block_mode": "zero_ip",
         "bootstrap": [
-            "223.5.5.5:53",
-            "119.29.29.29:53"
+            "223.5.5.5",
+            "119.29.29.29"
         ],
         "cache": 1024,
         "cache_optimistic": true,
@@ -20,8 +20,8 @@
         "timeout": 5000,
         "upstream_mode": "load_balance",
         "upstreams": [
-            "https://dns.alidns.com/dns-query",
-            "https://doh.pub/dns-query"
+            "https://doh.pub/dns-query",
+            "https://dns.alidns.com/dns-query"
         ]
     },
     "module": {

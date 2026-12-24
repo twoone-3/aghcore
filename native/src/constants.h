@@ -33,10 +33,10 @@ inline constexpr const char* AGHCTL_VERSION = "1.0.5";
 inline constexpr const char* AGHCORE_VERSION = "1.0.5";
 
 // Configuration defaults.
-inline constexpr const char* DEFAULT_UPSTREAM1 = "https://dns.alidns.com/dns-query";
-inline constexpr const char* DEFAULT_UPSTREAM2 = "https://doh.pub/dns-query";
-inline constexpr const char* DEFAULT_BOOTSTRAP1 = "223.5.5.5:53";
-inline constexpr const char* DEFAULT_BOOTSTRAP2 = "119.29.29.29:53";
+inline constexpr const char* DEFAULT_UPSTREAM1 = "https://doh.pub/dns-query";
+inline constexpr const char* DEFAULT_UPSTREAM2 = "https://dns.alidns.com/dns-query";
+inline constexpr const char* DEFAULT_BOOTSTRAP1 = "223.5.5.5";
+inline constexpr const char* DEFAULT_BOOTSTRAP2 = "119.29.29.29";
 inline constexpr const char* DEFAULT_UPSTREAM_MODE = "load_balance";
 inline constexpr const char* DEFAULT_BLOCK_MODE = "zero_ip";
 inline constexpr const char* DEFAULT_RUN_USER = "root";

@@ -19,8 +19,8 @@ Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled
     "aghcore": {
         "block_mode": "zero_ip",
         "bootstrap": [
-            "223.5.5.5:53",
-            "119.29.29.29:53"
+            "223.5.5.5",
+            "119.29.29.29"
         ],
         "cache": 1024,
         "cache_optimistic": true,
@@ -37,8 +37,8 @@ Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled
         "timeout": 5000,
         "upstream_mode": "load_balance",
         "upstreams": [
-            "https://dns.alidns.com/dns-query",
-            "https://doh.pub/dns-query"
+            "https://doh.pub/dns-query",
+            "https://dns.alidns.com/dns-query"
         ]
     },
     "module": {
@@ -93,9 +93,9 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `upstreams` | `["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]` | DNS upstream array, must not be empty. Supports UDP `IP[:port]` / `udp://`, TCP `tcp://`, DoT `tls://host[:port]` / `dot://` (default 853), DoH `https://host[:port]/path` (default 443) |
+| `upstreams` | `["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"]` | DNS upstream array, must not be empty. Supports UDP `IP[:port]` / `udp://`, TCP `tcp://`, DoT `tls://host[:port]` / `dot://` (default 853), DoH `https://host[:port]/path` (default 443) |
 | `upstream_mode` | `load_balance` | `load_balance` (default) adaptively picks healthy low-latency upstreams based on latency, active requests and failure cooldowns; `round_robin` tries upstreams in order with failover; `parallel` races all upstreams and takes the fastest valid response |
-| `bootstrap` | `["223.5.5.5:53", "119.29.29.29:53"]` | Plain IPv4 DNS bootstrap servers for DoT/DoH hostnames, must not be empty |
+| `bootstrap` | `["223.5.5.5", "119.29.29.29"]` | Plain IPv4 DNS bootstrap servers for DoT/DoH hostnames, must not be empty; port defaults to `53` when omitted |
 | `block_mode` | `zero_ip` | `zero_ip`: A returns `0.0.0.0`, AAAA returns `::` (TTL 10), other types NODATA; `nxdomain`: returns NXDOMAIN |
 | `rules` | `[]` | Extra rule file paths; user rules at `/data/adb/aghcore/data/user-rules.txt` are always loaded. The default `awavenue` filter source seeds `/data/adb/aghcore/data/filters/awavenue.txt` on first install and is then managed and updated via `aghcore.filters` |
 | `cache` | `1024` | Cache entries (`0..1000000`); `0` disables; caches positive answers and NXDOMAIN/NODATA with SOA |
