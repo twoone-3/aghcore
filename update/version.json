@@ -1,6 +1,6 @@
 {
-  "versionCode": 106,
-  "version": "v1.0.6",
+  "versionCode": 107,
+  "version": "v1.0.7",
   "zipUrl": "https://github.com/twoone-3/aghcore/releases/latest/download/AGHCore_armv8.zip",
   "changelog": "https://raw.githubusercontent.com/twoone-3/aghcore/main/changelog.md"
 }
