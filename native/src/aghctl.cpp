@@ -548,10 +548,37 @@ int cmdLogs(const Config& cfg, int log_type, int lines) {
 
 bool writeConfigValue(const string& path, const string& key, const string& value, string& error) {
   string text;
-  readFile(path, text);
+  if (!readFile(path, text)) {
+    if (access(path.c_str(), F_OK) == 0) {
+      error = "cannot read " + path;
+      return false;
+    }
+  }
 
   string out;
   if (!applyConfigText(text, key, value, out, error)) return false;
+  if (!ensureParentDir(path)) {
+    error = "cannot create parent directory for " + path;
+    return false;
+  }
+  if (!writeFileAtomic(path, out, fileMode(path, 0644))) {
+    error = "cannot write " + path;
+    return false;
+  }
+  return true;
+}
+
+bool writeConfigPatch(const string& path, const string& patch, string& error) {
+  string text;
+  if (!readFile(path, text)) {
+    if (access(path.c_str(), F_OK) == 0) {
+      error = "cannot read " + path;
+      return false;
+    }
+  }
+
+  string out;
+  if (!applyConfigPatchText(text, patch, out, error)) return false;
   if (!ensureParentDir(path)) {
     error = "cannot create parent directory for " + path;
     return false;
@@ -597,6 +624,19 @@ int cmdConfig(const Config& cfg, int argc, char** argv) {
   }
 
   if (strcmp(action, "set") == 0) {
+    if (argc >= 3 && strcmp(argv[1], "--json") == 0) {
+      string patch = argv[2];
+      for (int i = 3; i < argc; ++i) {
+        patch += ' ';
+        patch += argv[i];
+      }
+      string error;
+      if (!writeConfigPatch(configPath(), patch, error)) {
+        fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+      }
+      return 0;
+    }
     if (argc < 3) {
       fprintf(stderr, "usage: aghctl config set <key> <value>\n");
       return 1;

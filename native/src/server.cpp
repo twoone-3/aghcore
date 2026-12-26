@@ -204,6 +204,7 @@ struct FilterState {
   Clock::time_point next_update{};
   uint64_t token = 0;
   bool in_flight = false;
+  Clock::time_point in_flight_at{};
 };
 
 struct UpstreamHealth {
@@ -281,6 +282,7 @@ public:
       }
       processFilterUpdates(now);
       flushStats(false);
+      flushQueryLog(false);
       processTimeouts(now);
       pollOnce();
     }
@@ -394,6 +396,7 @@ private:
       urandom_fd_ = -1;
     }
     if (query_log_ != nullptr) {
+      std::fflush(query_log_);
       std::fclose(query_log_);
       query_log_ = nullptr;
     }
@@ -411,6 +414,8 @@ private:
     if (fstat(fileno(query_log_), &st) == 0 && st.st_size > 0) {
       query_log_bytes_ = static_cast<size_t>(st.st_size);
     }
+    query_log_pending_bytes_ = 0;
+    query_log_flush_at_ = Clock::now() + std::chrono::seconds(1);
   }
 
   void rotateQueryLog() {
@@ -422,6 +427,7 @@ private:
     std::rename(options_.query_log_path.c_str(), backup.c_str());
     query_log_ = std::fopen(options_.query_log_path.c_str(), "a");
     query_log_bytes_ = 0;
+    query_log_pending_bytes_ = 0;
     if (query_log_ == nullptr) {
       coreLog("cannot reopen query log %s: %s", options_.query_log_path.c_str(),
               std::strerror(errno));
@@ -438,11 +444,19 @@ private:
     const long long ts_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(now_system.time_since_epoch())
             .count();
-    const time_t now = std::time(nullptr);
-    struct tm local{};
-    localtime_r(&now, &local);
-    char timestamp[32] = {0};
-    std::strftime(timestamp, sizeof timestamp, "%Y-%m-%d %H:%M:%S", &local);
+    string timestamp;
+    const time_t now = ts_ms / 1000;
+    if (now == query_log_timestamp_epoch_) {
+      timestamp = query_log_timestamp_;
+    } else {
+      struct tm local{};
+      localtime_r(&now, &local);
+      char text[32] = {0};
+      std::strftime(text, sizeof text, "%Y-%m-%d %H:%M:%S", &local);
+      query_log_timestamp_epoch_ = now;
+      query_log_timestamp_.assign(text);
+      timestamp = query_log_timestamp_;
+    }
 
     string qname;
     if (query.qname_len == 0) {
@@ -484,8 +498,23 @@ private:
     line += "}\n";
 
     const size_t written = std::fwrite(line.data(), 1, line.size(), query_log_);
-    std::fflush(query_log_);
-    if (written > 0) query_log_bytes_ += written;
+    if (written > 0) {
+      query_log_bytes_ += written;
+      query_log_pending_bytes_ += written;
+    }
+  }
+
+  void flushQueryLog(bool force) {
+    if (query_log_ == nullptr) return;
+    const Clock::time_point now = Clock::now();
+    if (!force && now < query_log_flush_at_ &&
+        query_log_pending_bytes_ < 64 * 1024) return;
+    if (std::fflush(query_log_) != 0) {
+      coreLog("cannot flush query log %s: %s", options_.query_log_path.c_str(),
+              std::strerror(errno));
+    }
+    query_log_flush_at_ = now + std::chrono::seconds(1);
+    query_log_pending_bytes_ = 0;
   }
 
   void recordQuery(const ClientAddress& client, const ParsedQuery& query, QueryResult result,
@@ -1371,8 +1400,14 @@ private:
     const string allow_rule_source = explicit_allow ? rules_.sourceName(match.source_index) : string();
     const bool allow_rule_important = explicit_allow && match.important;
 
-    const string_view key_view(reinterpret_cast<const char*>(request.data() + 2),
-                               request.size() - 2);
+    string cache_key_text = parsed.qname.data();
+    cache_key_text += "|";
+    cache_key_text += std::to_string(parsed.qtype);
+    cache_key_text += "|";
+    cache_key_text += std::to_string(parsed.qclass);
+    cache_key_text += "|";
+    cache_key_text += ((parsed.flags & 0x0010) != 0) ? "do" : "nod";
+    const string_view key_view(cache_key_text);
     if (options_.cache_entries > 0) {
       vector<uint8_t> cached;
       bool stale = false;
@@ -1617,7 +1652,7 @@ private:
 
         TcpConn& conn = conn_it->second;
         conn.in.insert(conn.in.end(), io_buf_.begin(), io_buf_.begin() + n);
-        if (conn.in.size() >= 2) {
+        while (!conn.query_pending && conn.out.empty() && conn.in.size() >= 2) {
           const uint16_t length = readU16(conn.in.data());
           if (length == 0) {
             destroyTcpConn(fd);
@@ -1626,10 +1661,11 @@ private:
           if (conn.in.size() >= 2 + length) {
             vector<uint8_t> request(conn.in.begin() + 2, conn.in.begin() + 2 + length);
             const ClientAddress peer = conn.peer;
-            conn.in.clear();
+            conn.in.erase(conn.in.begin(), conn.in.begin() + 2 + length);
             processRequest(std::move(request), true, fd, peer);
-            return;
+            continue;
           }
+          break;
         }
       }
     }
@@ -1661,16 +1697,28 @@ private:
   void processFilterUpdates(const Clock::time_point& now) {
     if (!tls_client_) return;
     for (FilterState& state : filter_sources_) {
+      if (state.in_flight && now - state.in_flight_at >= std::chrono::seconds(90)) {
+        state.in_flight = false;
+        state.in_flight_at = {};
+        if (filter_fetches_in_flight_ > 0) --filter_fetches_in_flight_;
+        scheduleFilterRetry(state);
+      }
       if (state.in_flight || now < state.next_update) continue;
       if (filter_fetches_in_flight_ >= 1) return;
       state.token = next_fetch_token_++;
       state.in_flight = true;
+      state.in_flight_at = Clock::now();
       ++filter_fetches_in_flight_;
       if (options_.verbose) {
         coreLog("downloading rules '%s' from %s", state.config.name.c_str(),
                 state.config.url.c_str());
       }
-      tls_client_->submitFetch(state.token, state.config.url, MAX_RULE_DOWNLOAD);
+      if (!tls_client_->submitFetch(state.token, state.config.url, MAX_RULE_DOWNLOAD)) {
+        state.in_flight = false;
+        state.in_flight_at = {};
+        if (filter_fetches_in_flight_ > 0) --filter_fetches_in_flight_;
+        scheduleFilterRetry(state);
+      }
     }
   }
 
@@ -1805,6 +1853,9 @@ private:
     if (stats_dirty_ && !options_.stats_path.empty() && stats_flush_at_ < next) {
       next = stats_flush_at_;
     }
+    if (query_log_ != nullptr && query_log_flush_at_ < next) {
+      next = query_log_flush_at_;
+    }
     for (const auto& entry : queries_) {
       for (const Attempt& attempt : entry.second.attempts) {
         if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed &&
@@ -1889,6 +1940,10 @@ private:
   Clock::time_point next_rule_check_{};
   FILE* query_log_ = nullptr;
   size_t query_log_bytes_ = 0;
+  size_t query_log_pending_bytes_ = 0;
+  time_t query_log_timestamp_epoch_ = 0;
+  string query_log_timestamp_;
+  Clock::time_point query_log_flush_at_{};
   time_t started_epoch_ = 0;
   uint64_t stat_total_ = 0;
   uint64_t stat_blocked_ = 0;

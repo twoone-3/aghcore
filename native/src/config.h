@@ -67,5 +67,7 @@ bool configValueJson(const Config& cfg, const std::string& key, std::string& out
                      std::string& error);
 bool applyConfigText(const std::string& text, const std::string& key, const std::string& value,
                      std::string& out, std::string& error);
+bool applyConfigPatchText(const std::string& text, const std::string& patch,
+                          std::string& out, std::string& error);
 
 } // namespace agh

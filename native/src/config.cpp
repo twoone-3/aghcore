@@ -987,4 +987,31 @@ bool applyConfigText(const string& text, const string& key, const string& value,
   return true;
 }
 
+bool applyConfigPatchText(const string& text, const string& patch, string& out, string& error) {
+  json::Value document;
+  json::Reader reader;
+  if (!reader.parse(patch, document) || !document.isObject()) {
+    error = "invalid configuration patch";
+    return false;
+  }
+
+  Config cfg;
+  if (!parseConfigText(text, cfg, error)) return false;
+  const auto& fields = document.asObject();
+  for (const auto& entry : fields) {
+    string raw;
+    if (entry.second.isString())
+      raw = entry.second.asString();
+    else
+      raw = entry.second.dump(true, "");
+    if (!setConfigValue(cfg, entry.first, raw, error)) return false;
+  }
+
+  out = formatJson(configValue(cfg), true);
+  if (out.empty() || out.back() != '\n') out += '\n';
+  Config verified;
+  if (!parseConfigText(out, verified, error)) return false;
+  return true;
+}
+
 } // namespace agh

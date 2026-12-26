@@ -58,7 +58,7 @@ public:
 
   // Download an HTTPS text document (used for automatic rule updates).
   // Redirects are followed; TLS certificate verification is mandatory.
-  void submitFetch(uint64_t token, const std::string& url, size_t max_bytes);
+  bool submitFetch(uint64_t token, const std::string& url, size_t max_bytes);
   void drainFetches(std::vector<FetchCompletion>& out);
 
   void stop();

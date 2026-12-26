@@ -819,8 +819,8 @@ struct TlsUpstreamClient::Impl {
     job_cv_.notify_one();
   }
 
-  void submitFetch(uint64_t token, const string& url, size_t max_bytes) {
-    if (stopping_ || url.empty() || max_bytes == 0) return;
+  bool submitFetch(uint64_t token, const string& url, size_t max_bytes) {
+    if (stopping_ || url.empty() || max_bytes == 0) return false;
     Job job;
     job.kind = Job::Kind::Fetch;
     job.token = token;
@@ -828,10 +828,11 @@ struct TlsUpstreamClient::Impl {
     job.max_bytes = max_bytes;
     {
       lock_guard<mutex> lock(job_mu_);
-      if (stopping_) return;
+      if (stopping_) return false;
       jobs_.push_back(move(job));
     }
     job_cv_.notify_one();
+    return true;
   }
 
   void drainCompletions(vector<Completion>& out) {
@@ -977,10 +978,8 @@ struct TlsUpstreamClient::Impl {
       }
       connection.reset();
       if (reused && attempt == 0) {
-        // A pooled keep-alive connection may have been silently closed
-        // by the server or a NAT; discard the whole stale pool for this
-        // upstream and retry once on a fresh connection.
-        clearPool(job.upstream_index);
+        // A reused keep-alive connection may be stale. Discard only this
+        // connection and retry; leave the rest of the upstream pool intact.
         deadline = next_deadline();
         if (deadline <= Clock::now()) {
           logJobError(upstream, error);
@@ -1047,14 +1046,14 @@ struct TlsUpstreamClient::Impl {
       address = upstream.address.sin_addr;
       return true;
     }
-    // Hold the lock during resolution as well so a burst of queries
-    // reuses one bootstrap lookup instead of starting several at once.
-    std::unique_lock<mutex> lock(resolver_mu_);
     const Clock::time_point now = Clock::now();
-    auto it = resolver_cache_.find(upstream.host);
-    if (it != resolver_cache_.end() && it->second.expires > now) {
-      address = it->second.address;
-      return true;
+    {
+      lock_guard<mutex> lock(resolver_mu_);
+      auto it = resolver_cache_.find(upstream.host);
+      if (it != resolver_cache_.end() && it->second.expires > now) {
+        address = it->second.address;
+        return true;
+      }
     }
 
     string resolve_error;
@@ -1062,7 +1061,8 @@ struct TlsUpstreamClient::Impl {
     const bool ok =
         resolveWithBootstrap(upstream.host, bootstrap_, deadline, resolved, resolve_error);
     if (ok) {
-      it = resolver_cache_.find(upstream.host);
+      lock_guard<mutex> lock(resolver_mu_);
+      auto it = resolver_cache_.find(upstream.host);
       if (it == resolver_cache_.end()) {
         resolver_cache_[upstream.host] = CachedAddress{resolved, now + std::chrono::hours(24)};
       } else {
@@ -1076,14 +1076,18 @@ struct TlsUpstreamClient::Impl {
     // Keep using the last known address if a later refresh fails; DNS
     // server IPs rarely change and blocking new connections during a
     // transient bootstrap timeout is much worse.
-    if (it != resolver_cache_.end()) {
-      if (verbose_) {
-        coreLog("bootstrap refresh failed for %s (%s), using cached address", upstream.host.c_str(),
-                resolve_error.c_str());
+    {
+      lock_guard<mutex> lock(resolver_mu_);
+      auto it = resolver_cache_.find(upstream.host);
+      if (it != resolver_cache_.end()) {
+        if (verbose_) {
+          coreLog("bootstrap refresh failed for %s (%s), using cached address",
+                  upstream.host.c_str(), resolve_error.c_str());
+        }
+        it->second.expires = now + std::chrono::minutes(5);
+        address = it->second.address;
+        return true;
       }
-      it->second.expires = now + std::chrono::minutes(5);
-      address = it->second.address;
-      return true;
     }
     error =
         resolve_error.empty() ? "bootstrap resolution failed for " + upstream.host : resolve_error;
@@ -1395,15 +1399,9 @@ struct TlsUpstreamClient::Impl {
               raw.size() >= body_start + static_cast<size_t>(content_length)) {
             break;
           }
-          if (chunked) {
-            string ignored_body;
-            const ChunkResult cr = decodeChunkedBody(raw.substr(body_start), ignored_body);
-            if (cr == ChunkResult::Complete) break;
-            if (cr == ChunkResult::Error) {
-              error = "invalid chunked HTTP response";
-              return false;
-            }
-          }
+          if (chunked &&
+              (raw.find("\r\n0\r\n", body_start) != string::npos ||
+               raw.find("\n0\r\n", body_start) != string::npos)) break;
           if (redirect) break;
         }
 
@@ -1758,8 +1756,8 @@ void TlsUpstreamClient::submit(int query_id, uint64_t token, size_t upstream_ind
 
 void TlsUpstreamClient::drainCompletions(vector<Completion>& out) { impl_->drainCompletions(out); }
 
-void TlsUpstreamClient::submitFetch(uint64_t token, const string& url, size_t max_bytes) {
-  impl_->submitFetch(token, url, max_bytes);
+bool TlsUpstreamClient::submitFetch(uint64_t token, const string& url, size_t max_bytes) {
+  return impl_->submitFetch(token, url, max_bytes);
 }
 
 void TlsUpstreamClient::drainFetches(vector<FetchCompletion>& out) { impl_->drainFetches(out); }

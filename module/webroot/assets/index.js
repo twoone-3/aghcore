@@ -11,7 +11,10 @@
         return new Promise((resolve) => {
             if (!It) { resolve({ e: -1, s: "", r: "" }); return; }
             const cb = "_mc" + rr++;
+            let settled = false;
             window[cb] = (code, out, err) => {
+                if (settled) return;
+                settled = true;
                 delete window[cb];
                 resolve({
                     e: code || 0,
@@ -20,6 +23,12 @@
                 });
             };
             It.exec(cmd, env ? JSON.stringify({ env }) : "{}", cb);
+            setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                delete window[cb];
+                resolve({ e: -1, s: "", r: "command timeout" });
+            }, 10000);
         });
     }
 
@@ -371,22 +380,29 @@
     };
 
     $('btn-save').onclick = async () => {
-        const commands = [];
+        if (actionBusy || refreshBusy) return;
+        actionBusy = true;
+        $('btn-save').disabled = true;
+        const patch = {};
         for (let k in elements.fields) {
             const el = elements.fields[k];
             if (el.closest('.hidden')) continue;
-            const value = el.type === 'checkbox'
-                ? (el.checked ? 'true' : 'false')
+            patch[k] = el.type === 'checkbox'
+                ? el.checked
                 : String(el.value);
-            commands.push(`${aghctl} config set ${k} ${shQuote(value)}`);
         }
         if (elements.filterList && !elements.filterList.closest('.hidden')) {
-            commands.push(`${aghctl} config set aghcore.filters ${shQuote(filtersJson(collectFilters()))}`);
+            patch["aghcore.filters"] = JSON.stringify(collectFilters());
         }
 
-        // aghctl validates values and rewrites agh.json atomically.
-        const res = await exec(commands.join(' && '));
-        showToast(res.e === 0 ? t("toast.saved") : t("toast.save_failed"));
+        // One process validates and rewrites agh.json atomically.
+        try {
+            const res = await exec(`${aghctl} config set --json ${shQuote(JSON.stringify(patch))}`);
+            showToast(res.e === 0 ? t("toast.saved") : t("toast.save_failed"));
+        } finally {
+            actionBusy = false;
+            $('btn-save').disabled = false;
+        }
     };
 
 
@@ -769,7 +785,7 @@
         setTimeout(refresh, 0);
         setInterval(() => {
             if (!document.hidden) refresh();
-        }, 5000);
+        }, 30000);
         document.addEventListener("visibilitychange", () => {
             if (!document.hidden) refresh();
         });

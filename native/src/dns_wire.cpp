@@ -119,9 +119,32 @@ bool parseQuery(const vector<uint8_t>& msg, ParsedQuery& query) {
 
   size_t offset = 12;
   size_t next = 0;
-  if (!parseNameTo(msg.data(), msg.size(), offset, query.qname.data(), query.qname.size(),
-                   query.qname_len, next))
-    return false;
+  size_t pos = offset;
+  size_t labels = 0;
+  query.qname_len = 0;
+  while (true) {
+    if (pos >= msg.size()) return false;
+    const uint8_t length = msg[pos];
+    if (length == 0) {
+      offset = pos + 1;
+      break;
+    }
+    if ((length & 0xC0) != 0 || length > 63) return false;
+    if (++labels > 128) return false;
+    if (query.qname_len != 0) {
+      if (query.qname_len + 1 > 253) return false;
+      query.qname[query.qname_len++] = '.';
+    }
+    if (query.qname_len + length > 253 || pos + 1 + length > msg.size()) return false;
+    for (uint8_t i = 0; i < length; ++i) {
+      unsigned char c = msg[pos + 1 + i];
+      if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+      query.qname[query.qname_len++] = static_cast<char>(c);
+    }
+    pos += 1 + length;
+  }
+  query.qname[query.qname_len] = '\0';
+  next = offset;
   offset = next;
   if (offset + 4 > msg.size()) return false;
 
@@ -271,8 +294,9 @@ bool collectCacheInfo(const vector<uint8_t>& message, vector<TtlField>& fields,
       if (offset + 10 + rdlength > message.size()) return false;
 
       if (type != TYPE_OPT) {
-        fields.push_back({offset + 4, ttl});
-        if (ttl < min_all) min_all = ttl;
+        const uint32_t capped_ttl = std::min(ttl, static_cast<uint32_t>(3600));
+        fields.push_back({offset + 4, capped_ttl});
+        if (capped_ttl < min_all) min_all = capped_ttl;
       }
       if (section == 1 && type == TYPE_SOA && rdlength >= 22) {
         const size_t rdata = offset + 10;
@@ -282,7 +306,7 @@ bool collectCacheInfo(const vector<uint8_t>& message, vector<TtlField>& fields,
             skipName(message.data(), message.size(), after_mname) &&
             after_mname + 20 <= rdata_end) {
           const uint32_t minimum = readU32(message.data() + after_mname + 16);
-          soa_ttl = std::min(ttl, minimum);
+          soa_ttl = std::min(std::min(ttl, minimum), static_cast<uint32_t>(3600));
           have_soa = true;
         }
       }
