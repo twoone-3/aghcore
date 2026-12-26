@@ -155,6 +155,8 @@ int cmdDaemon(const Config& cfg) {
 
         if (event->mask & IN_IGNORED) {
           g_stop = 1;
+        } else if (event->mask & IN_Q_OVERFLOW) {
+          changed = true;
         } else if (event->len > 0 && strcmp(event->name, "disable") == 0) {
           changed = true;
         }

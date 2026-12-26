@@ -522,6 +522,7 @@
         const row = document.createElement('tr');
         row.className = 'history-row';
         row.tabIndex = 0;
+        row.dataset.key = historyItemKey(item);
         const selected = historyItemKey(item) === historyState.selectedKey;
         if (selected) row.classList.add('selected');
         row.setAttribute('aria-selected', selected ? 'true' : 'false');
@@ -689,7 +690,15 @@
     function selectHistoryItem(item) {
         historyState.selectedItem = item;
         historyState.selectedKey = historyItemKey(item);
-        renderHistory();
+        const list = $('history-list');
+        if (list) {
+            for (const row of list.children) {
+                if (!row.dataset || row.dataset.key === undefined) continue;
+                const selected = row.dataset.key === historyState.selectedKey;
+                row.classList.toggle('selected', selected);
+                row.setAttribute('aria-selected', selected ? 'true' : 'false');
+            }
+        }
         renderHistoryDetail(item);
         const detail = $('history-detail');
         if (detail && detail.scrollIntoView) {

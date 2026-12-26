@@ -157,19 +157,32 @@ int remainingMs(Clock::time_point deadline) {
   return static_cast<int>(ms);
 }
 
-bool waitFd(int fd, short events, Clock::time_point deadline) {
+struct CancelToken {
+  const atomic<bool>* stopping = nullptr;
+  const std::shared_ptr<atomic<bool>>* cancel = nullptr;
+
+  bool requested() const {
+    return (stopping != nullptr && stopping->load()) ||
+           (cancel != nullptr && *cancel != nullptr && (*cancel)->load());
+  }
+};
+
+bool waitFd(int fd, short events, Clock::time_point deadline, const CancelToken& cancel) {
   while (true) {
+    if (cancel.requested()) return false;
     const int ms = remainingMs(deadline);
     if (ms <= 0) return false;
+    const bool cancellable = cancel.stopping != nullptr || cancel.cancel != nullptr;
+    const int timeout = cancellable && ms > 200 ? 200 : ms;
     pollfd pfd{};
     pfd.fd = fd;
     pfd.events = events;
-    const int rc = poll(&pfd, 1, ms);
+    const int rc = poll(&pfd, 1, timeout);
     if (rc < 0) {
       if (errno == EINTR) continue;
       return false;
     }
-    if (rc == 0) return false;
+    if (rc == 0) continue;
     return true;
   }
 }
@@ -185,12 +198,19 @@ uint16_t randomId() {
 struct BioContext {
   int fd = -1;
   Clock::time_point deadline{};
+  const atomic<bool>* stopping = nullptr;
+  std::shared_ptr<atomic<bool>> cancel;
   string error;
 };
 
 int bioRecv(void* ctx, unsigned char* buf, size_t len) {
   BioContext* bio = static_cast<BioContext*>(ctx);
+  const CancelToken cancel{bio->stopping, &bio->cancel};
   while (true) {
+    if (cancel.requested()) {
+      bio->error = "cancelled";
+      return MBEDTLS_ERR_NET_RECV_FAILED;
+    }
     const ssize_t n = recv(bio->fd, buf, len, 0);
     if (n > 0) return static_cast<int>(n);
     if (n == 0) {
@@ -202,8 +222,8 @@ int bioRecv(void* ctx, unsigned char* buf, size_t len) {
       bio->error = string("recv: ") + std::strerror(errno);
       return MBEDTLS_ERR_NET_RECV_FAILED;
     }
-    if (!waitFd(bio->fd, POLLIN, bio->deadline)) {
-      bio->error = "read timeout";
+    if (!waitFd(bio->fd, POLLIN, bio->deadline, cancel)) {
+      bio->error = cancel.requested() ? "cancelled" : "read timeout";
       return MBEDTLS_ERR_NET_RECV_FAILED;
     }
   }
@@ -211,7 +231,12 @@ int bioRecv(void* ctx, unsigned char* buf, size_t len) {
 
 int bioSend(void* ctx, const unsigned char* buf, size_t len) {
   BioContext* bio = static_cast<BioContext*>(ctx);
+  const CancelToken cancel{bio->stopping, &bio->cancel};
   while (true) {
+    if (cancel.requested()) {
+      bio->error = "cancelled";
+      return MBEDTLS_ERR_NET_SEND_FAILED;
+    }
     const ssize_t n = send(bio->fd, buf, len, MSG_NOSIGNAL);
     if (n >= 0) return static_cast<int>(n);
     if (errno == EINTR) continue;
@@ -219,8 +244,8 @@ int bioSend(void* ctx, const unsigned char* buf, size_t len) {
       bio->error = string("send: ") + std::strerror(errno);
       return MBEDTLS_ERR_NET_SEND_FAILED;
     }
-    if (!waitFd(bio->fd, POLLOUT, bio->deadline)) {
-      bio->error = "write timeout";
+    if (!waitFd(bio->fd, POLLOUT, bio->deadline, cancel)) {
+      bio->error = cancel.requested() ? "cancelled" : "write timeout";
       return MBEDTLS_ERR_NET_SEND_FAILED;
     }
   }
@@ -334,7 +359,8 @@ bool encodeName(const string& host, vector<uint8_t>& out) {
 }
 
 bool resolveWithBootstrap(const string& host, const vector<sockaddr_in>& bootstrap,
-                          Clock::time_point deadline, in_addr& address, string& error) {
+                          Clock::time_point deadline, in_addr& address, string& error,
+                          const CancelToken& cancel) {
   if (bootstrap.empty()) {
     error = "no bootstrap DNS server configured";
     return false;
@@ -345,6 +371,7 @@ bool resolveWithBootstrap(const string& host, const vector<sockaddr_in>& bootstr
     return false;
   }
   for (size_t server_index = 0; server_index < bootstrap.size(); ++server_index) {
+    if (cancel.requested()) break;
     const sockaddr_in& server = bootstrap[server_index];
     const Clock::time_point now = Clock::now();
     if (now >= deadline) break;
@@ -382,7 +409,8 @@ bool resolveWithBootstrap(const string& host, const vector<sockaddr_in>& bootstr
 
     bool resolved = false;
     while (!resolved && remainingMs(server_deadline) > 0) {
-      if (!waitFd(fd, POLLIN, server_deadline)) break;
+      if (cancel.requested()) break;
+      if (!waitFd(fd, POLLIN, server_deadline, cancel)) break;
       uint8_t buffer[2048];
       const ssize_t n = recv(fd, buffer, sizeof buffer, 0);
       if (n < 0) {
@@ -425,8 +453,16 @@ bool resolveWithBootstrap(const string& host, const vector<sockaddr_in>& bootstr
     }
     close(fd);
     if (resolved) return true;
+    if (cancel.requested()) {
+      error = "bootstrap resolution cancelled";
+      return false;
+    }
   }
-  error = "bootstrap resolution failed for " + host;
+  if (cancel.requested()) {
+    error = "bootstrap resolution cancelled for " + host;
+  } else {
+    error = "bootstrap resolution failed for " + host;
+  }
   return false;
 }
 
@@ -823,6 +859,7 @@ struct TlsUpstreamClient::Impl {
   void stop() {
     if (started_) {
       stopping_ = true;
+      resolver_cv_.notify_all();
       {
         lock_guard<mutex> lock(job_mu_);
         jobs_.clear();
@@ -1026,14 +1063,20 @@ struct TlsUpstreamClient::Impl {
 
     for (int attempt = 0; attempt < 2; ++attempt) {
       if (job.cancel && job.cancel->load()) return;
+      const CancelToken cancel{&stopping_, &job.cancel};
+      if (cancel.requested()) return;
       unique_ptr<TlsConnection> connection;
       bool reused = false;
       string error;
-      if (!acquireConnection(job.upstream_index, deadline, connection, reused, error)) {
-        logJobError(upstream, error);
-        finishJob(job, {}, error);
+      if (!acquireConnection(job.upstream_index, deadline, connection, reused, error, cancel)) {
+        if (!cancel.requested()) {
+          logJobError(upstream, error);
+          finishJob(job, {}, error);
+        }
         return;
       }
+      connection->bio.stopping = &stopping_;
+      connection->bio.cancel = job.cancel;
 
       vector<uint8_t> response;
       bool keep_alive = true;
@@ -1081,8 +1124,22 @@ struct TlsUpstreamClient::Impl {
     if (upstream_index < pool_.size()) pool_[upstream_index].clear();
   }
 
+  void pruneIdle() {
+    const Clock::time_point now = Clock::now();
+    lock_guard<mutex> lock(pool_mu_);
+    for (auto& list : pool_) {
+      list.erase(
+          std::remove_if(list.begin(), list.end(), [&](const unique_ptr<TlsConnection>& conn) {
+            return !conn || now - conn->last_used > std::chrono::seconds(POOL_IDLE_SECONDS) ||
+                   !idleSocketAlive(conn->fd);
+          }),
+          list.end());
+    }
+  }
+
   bool acquireConnection(size_t upstream_index, Clock::time_point deadline,
-                         unique_ptr<TlsConnection>& out, bool& reused, string& error) {
+                         unique_ptr<TlsConnection>& out, bool& reused, string& error,
+                         const CancelToken& cancel) {
     reused = false;
     {
       lock_guard<mutex> lock(pool_mu_);
@@ -1099,7 +1156,8 @@ struct TlsUpstreamClient::Impl {
         }
       }
     }
-    return createConnection(upstreams_[upstream_index], upstream_index, deadline, out, error);
+    return createConnection(upstreams_[upstream_index], upstream_index, deadline, out, error,
+                            cancel);
   }
 
   void releaseConnection(size_t upstream_index, unique_ptr<TlsConnection> connection) {
@@ -1112,7 +1170,7 @@ struct TlsUpstreamClient::Impl {
   }
 
   bool resolveHost(const Upstream& upstream, Clock::time_point deadline, in_addr& address,
-                   string& error) {
+                   string& error, const CancelToken& cancel) {
     if (upstream.ip_literal) {
       address = upstream.address.sin_addr;
       return true;
@@ -1120,6 +1178,10 @@ struct TlsUpstreamClient::Impl {
     {
       std::unique_lock<mutex> lock(resolver_mu_);
       while (true) {
+        if (cancel.requested()) {
+          error = "bootstrap resolution cancelled";
+          return false;
+        }
         const Clock::time_point now = Clock::now();
         const auto cached = resolver_cache_.find(upstream.host);
         if (cached != resolver_cache_.end() && cached->second.expires > now) {
@@ -1136,7 +1198,8 @@ struct TlsUpstreamClient::Impl {
         }
         if (resolving_.insert(upstream.host).second) break;
         if (!resolver_cv_.wait_until(lock, deadline, [&]() {
-              return resolving_.find(upstream.host) == resolving_.end();
+              return cancel.requested() ||
+                     resolving_.find(upstream.host) == resolving_.end();
             })) {
           error = "bootstrap resolution timeout for " + upstream.host;
           return false;
@@ -1147,7 +1210,7 @@ struct TlsUpstreamClient::Impl {
     string resolve_error;
     in_addr resolved{};
     const bool ok =
-        resolveWithBootstrap(upstream.host, bootstrap_, deadline, resolved, resolve_error);
+        resolveWithBootstrap(upstream.host, bootstrap_, deadline, resolved, resolve_error, cancel);
 
     bool result = false;
     {
@@ -1165,6 +1228,8 @@ struct TlsUpstreamClient::Impl {
         }
         address = resolved;
         result = true;
+      } else if (cancel.requested()) {
+        error = "bootstrap resolution cancelled";
       } else if (cached != resolver_cache_.end()) {
         // Keep using the last known address if a later refresh fails; DNS
         // server IPs rarely change and blocking new connections during a
@@ -1189,7 +1254,7 @@ struct TlsUpstreamClient::Impl {
 
   bool createTlsTransport(const string& host, uint16_t port, in_addr address, const char** alpn,
                           Clock::time_point deadline, unique_ptr<TlsConnection>& out,
-                          string& error) {
+                          string& error, const CancelToken& cancel) {
     auto connection = make_unique<TlsConnection>();
     connection->bio.fd = socket(AF_INET, SOCK_STREAM, 0);
     if (connection->bio.fd < 0) {
@@ -1198,6 +1263,8 @@ struct TlsUpstreamClient::Impl {
     }
     connection->fd = connection->bio.fd;
     connection->bio.deadline = deadline;
+    connection->bio.stopping = cancel.stopping;
+    if (cancel.cancel != nullptr) connection->bio.cancel = *cancel.cancel;
     setCloexec(connection->fd);
     if (!setNonblocking(connection->fd)) {
       error = "cannot make socket non-blocking";
@@ -1215,8 +1282,8 @@ struct TlsUpstreamClient::Impl {
         error = "connect failed: " + string(std::strerror(errno));
         return false;
       }
-      if (!waitFd(connection->fd, POLLOUT, deadline)) {
-        error = "connect timeout";
+      if (!waitFd(connection->fd, POLLOUT, deadline, cancel)) {
+        error = cancel.requested() ? "connect cancelled" : "connect timeout";
         return false;
       }
       int socket_error = 0;
@@ -1268,6 +1335,10 @@ struct TlsUpstreamClient::Impl {
     mbedtls_ssl_set_bio(&connection->ssl, &connection->bio, bioSend, bioRecv, nullptr);
 
     while (true) {
+      if (cancel.requested()) {
+        error = "TLS handshake cancelled";
+        return false;
+      }
       connection->bio.error.clear();
       tls_rc = mbedtls_ssl_handshake(&connection->ssl);
       if (tls_rc == 0) break;
@@ -1291,15 +1362,16 @@ struct TlsUpstreamClient::Impl {
   }
 
   bool createConnection(const Upstream& upstream, size_t upstream_index, Clock::time_point deadline,
-                        unique_ptr<TlsConnection>& out, string& error) {
+                        unique_ptr<TlsConnection>& out, string& error,
+                        const CancelToken& cancel) {
     in_addr address{};
-    if (!resolveHost(upstream, deadline, address, error)) return false;
+    if (!resolveHost(upstream, deadline, address, error, cancel)) return false;
 
     static const char* k_alpn_h2[] = {"h2", nullptr};
     unique_ptr<TlsConnection> connection;
     if (!createTlsTransport(upstream.host, upstream.port, address,
                             upstream.kind == Upstream::Kind::Https ? k_alpn_h2 : nullptr, deadline,
-                            connection, error)) {
+                            connection, error, cancel)) {
       return false;
     }
     if (upstream.kind == Upstream::Kind::Https) {
@@ -1446,8 +1518,13 @@ struct TlsUpstreamClient::Impl {
   bool fetchHttpsText(const string& initial_url, size_t max_bytes, string& body, string& error) {
     string url = initial_url;
     const int timeout = std::max(15000, std::min(30000, timeout_ms_ * 3));
+    const CancelToken cancel{&stopping_, nullptr};
 
     for (int redirects = 0; redirects <= 4; ++redirects) {
+      if (cancel.requested()) {
+        error = "rule download cancelled";
+        return false;
+      }
       HttpsUrl target;
       if (!parseHttpsUrl(url, target, error)) return false;
       const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout);
@@ -1455,14 +1532,14 @@ struct TlsUpstreamClient::Impl {
       in_addr resolved{};
       if (target.ip_literal) {
         resolved = target.address.sin_addr;
-      } else if (!resolveWithBootstrap(target.host, bootstrap_, deadline, resolved, error)) {
+      } else if (!resolveWithBootstrap(target.host, bootstrap_, deadline, resolved, error, cancel)) {
         return false;
       }
 
       static const char* k_alpn_http11[] = {"http/1.1", nullptr};
       unique_ptr<TlsConnection> connection;
       if (!createTlsTransport(target.host, target.port, resolved, k_alpn_http11, deadline,
-                              connection, error)) {
+                              connection, error, cancel)) {
         return false;
       }
 
@@ -1686,6 +1763,7 @@ struct TlsUpstreamClient::Impl {
     add_dir("/apex/com.android.conscrypt/cacerts");
 
     size_t parsed = 0;
+    std::unordered_set<uint64_t> seen_inodes;
     for (const string& dir : dirs) {
       DIR* handle = opendir(dir.c_str());
       if (handle == nullptr) continue;
@@ -1694,6 +1772,10 @@ struct TlsUpstreamClient::Impl {
         const string path = dir + "/" + entry->d_name;
         struct stat st{};
         if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        const uint64_t inode_key =
+            (static_cast<uint64_t>(st.st_dev) << 32) ^
+            (static_cast<uint64_t>(st.st_ino) & 0xFFFFFFFFull);
+        if (!seen_inodes.insert(inode_key).second) continue;
         string data;
         if (!readFileLimited(path, data) || data.empty()) continue;
         const bool pem = data.contains("-----BEGIN");
@@ -1865,5 +1947,7 @@ bool TlsUpstreamClient::submitFetch(uint64_t token, const string& url, size_t ma
 void TlsUpstreamClient::drainFetches(vector<FetchCompletion>& out) { impl_->drainFetches(out); }
 
 void TlsUpstreamClient::stop() { impl_->stop(); }
+
+void TlsUpstreamClient::pruneIdle() { impl_->pruneIdle(); }
 
 } // namespace agh

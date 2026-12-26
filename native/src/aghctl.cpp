@@ -227,10 +227,21 @@ bool waitForAghPid(int pid, int limit) {
 bool isDnsListening(int port) {
   char suffix[16];
   std::snprintf(suffix, sizeof suffix, ":%04X", port);
+  const size_t suffix_len = std::strlen(suffix);
 
-  for (const char* path : {"/proc/net/udp", "/proc/net/udp6"}) {
+  struct SocketTable {
+    const char* path;
+    bool tcp;
+  };
+  const SocketTable tables[] = {
+      {"/proc/net/udp", false},
+      {"/proc/net/udp6", false},
+      {"/proc/net/tcp", true},
+      {"/proc/net/tcp6", true},
+  };
+  for (const SocketTable& table : tables) {
     string text;
-    if (!readFile(path, text)) continue;
+    if (!readFile(table.path, text)) continue;
 
     size_t pos = 0;
     bool header = true;
@@ -238,27 +249,19 @@ bool isDnsListening(int port) {
       const size_t end = text.find('\n', pos);
       string line = (end == string::npos) ? text.substr(pos) : text.substr(pos, end - pos);
       pos = (end == string::npos) ? text.size() : end + 1;
-
       if (header) {
         header = false;
         continue;
       }
-
-      // sl  local_address  rem_address  ...
-      const size_t first = line.find_first_not_of(" \t");
-      if (first == string::npos) continue;
-      const size_t first_end = line.find_first_of(" \t", first);
-      if (first_end == string::npos) continue;
-      const size_t local = line.find_first_not_of(" \t", first_end);
-      if (local == string::npos) continue;
-      const size_t local_end = line.find_first_of(" \t", local);
-      const string address =
-          (local_end == string::npos) ? line.substr(local) : line.substr(local, local_end - local);
-
-      const size_t len = std::strlen(suffix);
-      if (address.size() >= len && address.compare(address.size() - len, len, suffix) == 0) {
-        return true;
+      const vector<string> fields = splitWs(line);
+      if (fields.size() < 4) continue;
+      const string& address = fields[1];
+      if (address.size() < suffix_len ||
+          address.compare(address.size() - suffix_len, suffix_len, suffix) != 0) {
+        continue;
       }
+      if (table.tcp && fields[3] != "0A") continue;
+      return true;
     }
   }
   return false;
@@ -465,6 +468,13 @@ int cmdStop(const Config& cfg) {
     }
 
     for (const int pid : findAghPids()) kill(pid, SIGKILL);
+    for (int waited = 0; waited < 20 && !findAghPids().empty(); ++waited) {
+      usleep(100000);
+    }
+    if (!findAghPids().empty()) {
+      logMsg(cfg, "Warning: " + coreName(cfg) + " process did not exit after SIGKILL",
+             "警告：" + coreName(cfg) + " 进程在 SIGKILL 后仍未退出");
+    }
 
     const string suffix = " [PID: " + joinPids(pids) + "]";
     logMsg(cfg, "🔴 " + coreName(cfg) + " stopped" + suffix,

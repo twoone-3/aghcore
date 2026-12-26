@@ -192,6 +192,7 @@ bool parseQuery(const vector<uint8_t>& msg, ParsedQuery& query) {
         option_pos += 4;
         if (option_pos + option_len > rdata_end) break;
         if (option_code == 8 && !query.edns_ecs) {
+          if (option_len > 64) return false;
           query.edns_ecs = true;
           query.ecs_option.assign(reinterpret_cast<const char*>(msg.data() + option_pos),
                                   option_len);

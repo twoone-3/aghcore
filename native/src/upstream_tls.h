@@ -62,6 +62,7 @@ public:
   void drainFetches(std::vector<FetchCompletion>& out);
 
   void stop();
+  void pruneIdle();
 
 private:
   struct Impl;

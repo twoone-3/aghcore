@@ -91,23 +91,9 @@ bool addRunBypass(const Config& cfg, const string& command, const string& table,
 
 bool checkIpv6NatSupport() {
   const string command = "ip6tables";
-
   vector<string> list = iptArgs(command);
   list.insert(list.end(), {"-t", "nat", "-L"});
-  if (!runOk(list)) return false;
-
-  for (const char* protocol : {"udp", "tcp"}) {
-    vector<string> add = iptArgs(command);
-    add.insert(add.end(), {"-t", "nat", "-A", "PREROUTING", "-p", protocol, "--dport", "65534",
-                           "-j", "REDIRECT", "--to-port", "65534"});
-    if (!runOk(add)) return false;
-
-    vector<string> del = iptArgs(command);
-    del.insert(del.end(), {"-t", "nat", "-D", "PREROUTING", "-p", protocol, "--dport", "65534",
-                           "-j", "REDIRECT", "--to-port", "65534"});
-    runOk(del);
-  }
-  return true;
+  return runOk(list);
 }
 
 // ---------------------------------------------------------------- nat chains
@@ -173,20 +159,32 @@ bool enableIptablesChain(const Config& cfg, const string& command, const string&
   return true;
 }
 
-void disableIptablesChain(const Config& cfg, const string& command, const string& chain) {
+void disableChain(const Config& cfg, const string& command, const string& table,
+                  const string& chain) {
   logMsg(cfg, "Deleting " + chain + " chain and rules", "删除 " + chain + " 链及规则");
 
-  vector<string> del = iptArgs(command);
-  del.insert(del.end(), {"-t", "nat", "-D", "OUTPUT", "-j", chain});
-  runOk(del);
+  bool removed_jump = false;
+  while (true) {
+    vector<string> del = iptArgs(command);
+    del.insert(del.end(), {"-t", table, "-D", "OUTPUT", "-j", chain});
+    if (!runOk(del)) break;
+    removed_jump = true;
+  }
 
   vector<string> flush = iptArgs(command);
-  flush.insert(flush.end(), {"-t", "nat", "-F", chain});
-  runOk(flush);
+  flush.insert(flush.end(), {"-t", table, "-F", chain});
+  const bool flushed = runOk(flush);
 
-  vector<string> remove = iptArgs(command);
-  remove.insert(remove.end(), {"-t", "nat", "-X", chain});
-  runOk(remove);
+  bool removed_chain = false;
+  for (int attempt = 0; attempt < 3 && !removed_chain; ++attempt) {
+    vector<string> remove = iptArgs(command);
+    remove.insert(remove.end(), {"-t", table, "-X", chain});
+    removed_chain = runOk(remove);
+  }
+  if (removed_jump && (!flushed || !removed_chain)) {
+    logMsg(cfg, "Warning: failed to fully remove " + chain + " rules",
+           "警告：未能完整清理 " + chain + " 规则");
+  }
 }
 
 // ---------------------------------------------------------------- ipv6 block chain
@@ -249,26 +247,6 @@ bool addBlockIpv6Dns(const Config& cfg) {
   return true;
 }
 
-void delBlockIpv6Dns(const Config& cfg) {
-  logMsg(cfg, "Deleting ADGUARD_BLOCK_DNS chain and rules", "删除 ADGUARD_BLOCK_DNS 链及规则");
-
-  const string command = "ip6tables";
-  const string table = "filter";
-  const string chain = "ADGUARD_BLOCK_DNS";
-
-  vector<string> del = iptArgs(command);
-  del.insert(del.end(), {"-t", table, "-D", "OUTPUT", "-j", chain});
-  runOk(del);
-
-  vector<string> flush = iptArgs(command);
-  flush.insert(flush.end(), {"-t", table, "-F", chain});
-  runOk(flush);
-
-  vector<string> remove = iptArgs(command);
-  remove.insert(remove.end(), {"-t", table, "-X", chain});
-  runOk(remove);
-}
-
 } // namespace
 
 int cmdIptables(const Config& cfg, bool enable) {
@@ -292,11 +270,9 @@ int cmdIptables(const Config& cfg, bool enable) {
 
   logMsg(cfg, "Disabling DNS redirect rules", "禁用 DNS 重定向规则");
 
-  disableIptablesChain(cfg, "iptables", "ADGUARD_REDIRECT_DNS");
-  delBlockIpv6Dns(cfg);
-  if (checkIpv6NatSupport()) {
-    disableIptablesChain(cfg, "ip6tables", "ADGUARD_REDIRECT_DNS6");
-  }
+  disableChain(cfg, "iptables", "nat", "ADGUARD_REDIRECT_DNS");
+  disableChain(cfg, "ip6tables", "nat", "ADGUARD_REDIRECT_DNS6");
+  disableChain(cfg, "ip6tables", "filter", "ADGUARD_BLOCK_DNS");
   return 0;
 }
 
