@@ -42,6 +42,9 @@ struct ParsedQuery {
   uint16_t qclass = 0;
   size_t question_end = 12;
   bool edns = false;
+  bool edns_do = false;
+  bool edns_ecs = false;
+  std::string ecs_option;
   uint16_t udp_size = 512;
 
   std::string_view qnameView() const { return {qname.data(), qname_len}; }

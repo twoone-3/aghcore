@@ -33,6 +33,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -634,39 +635,102 @@ bool parseHttpsUrl(const string& url, HttpsUrl& out, string& error) {
 
 enum class ChunkResult { Incomplete, Complete, Error };
 
+bool parseChunkSizeLine(const string& in, size_t pos, size_t line_end, size_t& chunk_size) {
+  string size_text = in.substr(pos, line_end - pos);
+  const size_t semi = size_text.find(';');
+  if (semi != string::npos) size_text.resize(semi);
+  size_t begin = 0;
+  while (begin < size_text.size() && (size_text[begin] == ' ' || size_text[begin] == '\t')) {
+    ++begin;
+  }
+  size_t end = size_text.size();
+  while (end > begin && (size_text[end - 1] == ' ' || size_text[end - 1] == '\t')) {
+    --end;
+  }
+  if (end <= begin) return false;
+  chunk_size = 0;
+  for (size_t i = begin; i < end; ++i) {
+    const unsigned char c = static_cast<unsigned char>(size_text[i]);
+    int digit = -1;
+    if (c >= '0' && c <= '9')
+      digit = c - '0';
+    else if (c >= 'a' && c <= 'f')
+      digit = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F')
+      digit = c - 'A' + 10;
+    if (digit < 0 || chunk_size > (64u * 1024u * 1024u)) return false;
+    chunk_size = chunk_size * 16 + static_cast<size_t>(digit);
+  }
+  return true;
+}
+
+struct ChunkedScan {
+  enum class State { Size, Data, Trailer, Complete, Error };
+
+  State state = State::Size;
+  size_t pos = 0;
+  size_t remaining = 0;
+  bool started = false;
+
+  ChunkResult feed(const string& in, size_t body_start) {
+    if (state == State::Complete) return ChunkResult::Complete;
+    if (state == State::Error) return ChunkResult::Error;
+    if (!started) {
+      pos = body_start;
+      started = true;
+    }
+    while (true) {
+      if (state == State::Size) {
+        const size_t line_end = in.find("\r\n", pos);
+        if (line_end == string::npos) return ChunkResult::Incomplete;
+        size_t chunk_size = 0;
+        if (!parseChunkSizeLine(in, pos, line_end, chunk_size)) {
+          state = State::Error;
+          return ChunkResult::Error;
+        }
+        pos = line_end + 2;
+        if (chunk_size == 0) {
+          state = State::Trailer;
+          continue;
+        }
+        remaining = chunk_size;
+        state = State::Data;
+        continue;
+      }
+      if (state == State::Data) {
+        if (in.size() < pos + remaining + 2) return ChunkResult::Incomplete;
+        if (in.compare(pos + remaining, 2, "\r\n") != 0) {
+          state = State::Error;
+          return ChunkResult::Error;
+        }
+        pos += remaining + 2;
+        remaining = 0;
+        state = State::Size;
+        continue;
+      }
+      if (state == State::Trailer) {
+        if (in.size() < pos + 2) return ChunkResult::Incomplete;
+        if (in.compare(pos, 2, "\r\n") == 0) {
+          state = State::Complete;
+          return ChunkResult::Complete;
+        }
+        if (in.find("\r\n\r\n", pos) == string::npos) return ChunkResult::Incomplete;
+        state = State::Complete;
+        return ChunkResult::Complete;
+      }
+      return ChunkResult::Error;
+    }
+  }
+};
+
 ChunkResult decodeChunkedBody(const string& in, string& out) {
   out.clear();
   size_t pos = 0;
   while (true) {
     const size_t line_end = in.find("\r\n", pos);
     if (line_end == string::npos) return ChunkResult::Incomplete;
-    string size_text = in.substr(pos, line_end - pos);
-    const size_t semi = size_text.find(';');
-    if (semi != string::npos) size_text.resize(semi);
-    size_t begin = 0;
-    while (begin < size_text.size() && (size_text[begin] == ' ' || size_text[begin] == '\t')) {
-      ++begin;
-    }
-    size_t end = size_text.size();
-    while (end > begin && (size_text[end - 1] == ' ' || size_text[end - 1] == '\t')) {
-      --end;
-    }
-    if (end <= begin) return ChunkResult::Error;
     size_t chunk_size = 0;
-    for (size_t i = begin; i < end; ++i) {
-      const unsigned char c = static_cast<unsigned char>(size_text[i]);
-      int digit = -1;
-      if (c >= '0' && c <= '9')
-        digit = c - '0';
-      else if (c >= 'a' && c <= 'f')
-        digit = c - 'a' + 10;
-      else if (c >= 'A' && c <= 'F')
-        digit = c - 'A' + 10;
-      if (digit < 0 || chunk_size > (64u * 1024u * 1024u)) {
-        return ChunkResult::Error;
-      }
-      chunk_size = chunk_size * 16 + static_cast<size_t>(digit);
-    }
+    if (!parseChunkSizeLine(in, pos, line_end, chunk_size)) return ChunkResult::Error;
     pos = line_end + 2;
     if (chunk_size == 0) {
       if (in.size() < pos + 2) return ChunkResult::Incomplete;
@@ -676,7 +740,9 @@ ChunkResult decodeChunkedBody(const string& in, string& out) {
       }
       return ChunkResult::Complete;
     }
-    if (pos + chunk_size + 2 > in.size()) return ChunkResult::Incomplete;
+    if (pos > in.size() || chunk_size > in.size() - pos || in.size() - pos - chunk_size < 2) {
+      return ChunkResult::Incomplete;
+    }
     out.append(in.data() + pos, chunk_size);
     pos += chunk_size;
     if (in.compare(pos, 2, "\r\n") != 0) return ChunkResult::Error;
@@ -704,6 +770,11 @@ struct TlsUpstreamClient::Impl {
   struct CachedAddress {
     in_addr address{};
     Clock::time_point expires{};
+  };
+
+  struct ResolverFailure {
+    Clock::time_point until{};
+    string error;
   };
 
   Impl(const vector<Upstream>& upstreams, const vector<sockaddr_in>& bootstrap, int timeout_ms,
@@ -1046,13 +1117,30 @@ struct TlsUpstreamClient::Impl {
       address = upstream.address.sin_addr;
       return true;
     }
-    const Clock::time_point now = Clock::now();
     {
-      lock_guard<mutex> lock(resolver_mu_);
-      auto it = resolver_cache_.find(upstream.host);
-      if (it != resolver_cache_.end() && it->second.expires > now) {
-        address = it->second.address;
-        return true;
+      std::unique_lock<mutex> lock(resolver_mu_);
+      while (true) {
+        const Clock::time_point now = Clock::now();
+        const auto cached = resolver_cache_.find(upstream.host);
+        if (cached != resolver_cache_.end() && cached->second.expires > now) {
+          address = cached->second.address;
+          return true;
+        }
+        const auto failed = resolver_failures_.find(upstream.host);
+        if (failed != resolver_failures_.end()) {
+          if (failed->second.until > now) {
+            error = failed->second.error;
+            return false;
+          }
+          resolver_failures_.erase(failed);
+        }
+        if (resolving_.insert(upstream.host).second) break;
+        if (!resolver_cv_.wait_until(lock, deadline, [&]() {
+              return resolving_.find(upstream.host) == resolving_.end();
+            })) {
+          error = "bootstrap resolution timeout for " + upstream.host;
+          return false;
+        }
       }
     }
 
@@ -1060,38 +1148,43 @@ struct TlsUpstreamClient::Impl {
     in_addr resolved{};
     const bool ok =
         resolveWithBootstrap(upstream.host, bootstrap_, deadline, resolved, resolve_error);
-    if (ok) {
-      lock_guard<mutex> lock(resolver_mu_);
-      auto it = resolver_cache_.find(upstream.host);
-      if (it == resolver_cache_.end()) {
-        resolver_cache_[upstream.host] = CachedAddress{resolved, now + std::chrono::hours(24)};
-      } else {
-        it->second.address = resolved;
-        it->second.expires = now + std::chrono::hours(24);
-      }
-      address = resolved;
-      return true;
-    }
 
-    // Keep using the last known address if a later refresh fails; DNS
-    // server IPs rarely change and blocking new connections during a
-    // transient bootstrap timeout is much worse.
+    bool result = false;
     {
       lock_guard<mutex> lock(resolver_mu_);
-      auto it = resolver_cache_.find(upstream.host);
-      if (it != resolver_cache_.end()) {
+      resolving_.erase(upstream.host);
+      const Clock::time_point now = Clock::now();
+      const auto cached = resolver_cache_.find(upstream.host);
+      if (ok) {
+        resolver_failures_.erase(upstream.host);
+        if (cached == resolver_cache_.end()) {
+          resolver_cache_[upstream.host] = CachedAddress{resolved, now + std::chrono::hours(24)};
+        } else {
+          cached->second.address = resolved;
+          cached->second.expires = now + std::chrono::hours(24);
+        }
+        address = resolved;
+        result = true;
+      } else if (cached != resolver_cache_.end()) {
+        // Keep using the last known address if a later refresh fails; DNS
+        // server IPs rarely change and blocking new connections during a
+        // transient bootstrap timeout is much worse.
+        resolver_failures_.erase(upstream.host);
         if (verbose_) {
           coreLog("bootstrap refresh failed for %s (%s), using cached address",
                   upstream.host.c_str(), resolve_error.c_str());
         }
-        it->second.expires = now + std::chrono::minutes(5);
-        address = it->second.address;
-        return true;
+        cached->second.expires = now + std::chrono::minutes(5);
+        address = cached->second.address;
+        result = true;
+      } else {
+        error =
+            resolve_error.empty() ? "bootstrap resolution failed for " + upstream.host : resolve_error;
+        resolver_failures_[upstream.host] = ResolverFailure{now + std::chrono::seconds(5), error};
       }
     }
-    error =
-        resolve_error.empty() ? "bootstrap resolution failed for " + upstream.host : resolve_error;
-    return false;
+    resolver_cv_.notify_all();
+    return result;
   }
 
   bool createTlsTransport(const string& host, uint16_t port, in_addr address, const char** alpn,
@@ -1391,6 +1484,7 @@ struct TlsUpstreamClient::Impl {
       int status = 0;
       string location;
       bool redirect = false;
+      ChunkedScan chunk_scan;
       const size_t max_wire = max_bytes + 65536;
 
       while (true) {
@@ -1399,9 +1493,14 @@ struct TlsUpstreamClient::Impl {
               raw.size() >= body_start + static_cast<size_t>(content_length)) {
             break;
           }
-          if (chunked &&
-              (raw.find("\r\n0\r\n", body_start) != string::npos ||
-               raw.find("\n0\r\n", body_start) != string::npos)) break;
+          if (chunked) {
+            const ChunkResult cr = chunk_scan.feed(raw, body_start);
+            if (cr == ChunkResult::Complete) break;
+            if (cr == ChunkResult::Error) {
+              error = "invalid chunked HTTP response";
+              return false;
+            }
+          }
           if (redirect) break;
         }
 
@@ -1640,7 +1739,10 @@ struct TlsUpstreamClient::Impl {
   vector<vector<unique_ptr<TlsConnection>>> pool_;
 
   mutex resolver_mu_;
+  std::condition_variable resolver_cv_;
   std::unordered_map<string, CachedAddress> resolver_cache_;
+  std::unordered_map<string, ResolverFailure> resolver_failures_;
+  std::unordered_set<string> resolving_;
 
   mutex error_log_mu_;
   std::unordered_map<string, Clock::time_point> last_error_log_;

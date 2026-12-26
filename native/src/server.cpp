@@ -415,7 +415,7 @@ private:
       query_log_bytes_ = static_cast<size_t>(st.st_size);
     }
     query_log_pending_bytes_ = 0;
-    query_log_flush_at_ = Clock::now() + std::chrono::seconds(1);
+    query_log_flush_at_ = Clock::time_point{};
   }
 
   void rotateQueryLog() {
@@ -428,6 +428,7 @@ private:
     query_log_ = std::fopen(options_.query_log_path.c_str(), "a");
     query_log_bytes_ = 0;
     query_log_pending_bytes_ = 0;
+    query_log_flush_at_ = Clock::time_point{};
     if (query_log_ == nullptr) {
       coreLog("cannot reopen query log %s: %s", options_.query_log_path.c_str(),
               std::strerror(errno));
@@ -499,6 +500,9 @@ private:
 
     const size_t written = std::fwrite(line.data(), 1, line.size(), query_log_);
     if (written > 0) {
+      if (query_log_pending_bytes_ == 0) {
+        query_log_flush_at_ = Clock::now() + std::chrono::seconds(1);
+      }
       query_log_bytes_ += written;
       query_log_pending_bytes_ += written;
     }
@@ -506,6 +510,7 @@ private:
 
   void flushQueryLog(bool force) {
     if (query_log_ == nullptr) return;
+    if (!force && query_log_pending_bytes_ == 0) return;
     const Clock::time_point now = Clock::now();
     if (!force && now < query_log_flush_at_ &&
         query_log_pending_bytes_ < 64 * 1024) return;
@@ -1400,13 +1405,24 @@ private:
     const string allow_rule_source = explicit_allow ? rules_.sourceName(match.source_index) : string();
     const bool allow_rule_important = explicit_allow && match.important;
 
-    string cache_key_text = parsed.qname.data();
-    cache_key_text += "|";
+    string cache_key_text;
+    cache_key_text.reserve(parsed.qname_len + 64 + parsed.ecs_option.size());
+    cache_key_text += std::to_string(parsed.qname_len);
+    cache_key_text += ':';
+    cache_key_text.append(parsed.qname.data(), parsed.qname_len);
+    cache_key_text += '|';
     cache_key_text += std::to_string(parsed.qtype);
-    cache_key_text += "|";
+    cache_key_text += '|';
     cache_key_text += std::to_string(parsed.qclass);
-    cache_key_text += "|";
-    cache_key_text += ((parsed.flags & 0x0010) != 0) ? "do" : "nod";
+    cache_key_text += (parsed.flags & 0x0100) != 0 ? "|rd" : "|nord";
+    cache_key_text += (parsed.flags & 0x0020) != 0 ? "|ad" : "|noad";
+    cache_key_text += (parsed.flags & 0x0010) != 0 ? "|cd" : "|nocd";
+    cache_key_text += parsed.edns ? "|edns" : "|noedns";
+    cache_key_text += parsed.edns_do ? "|do" : "|nod";
+    if (parsed.edns_ecs) {
+      cache_key_text += "|ecs=";
+      cache_key_text += parsed.ecs_option;
+    }
     const string_view key_view(cache_key_text);
     if (options_.cache_entries > 0) {
       vector<uint8_t> cached;
@@ -1602,6 +1618,25 @@ private:
     }
   }
 
+  void dispatchTcpFrames(int fd) {
+    while (true) {
+      auto it = tcp_conns_.find(fd);
+      if (it == tcp_conns_.end()) return;
+      TcpConn& conn = it->second;
+      if (conn.query_pending || !conn.out.empty() || conn.in.size() < 2) return;
+      const uint16_t length = readU16(conn.in.data());
+      if (length == 0) {
+        destroyTcpConn(fd);
+        return;
+      }
+      if (conn.in.size() < 2 + length) return;
+      vector<uint8_t> request(conn.in.begin() + 2, conn.in.begin() + 2 + length);
+      const ClientAddress peer = conn.peer;
+      conn.in.erase(conn.in.begin(), conn.in.begin() + 2 + length);
+      processRequest(std::move(request), true, fd, peer);
+    }
+  }
+
   void flushTcp(int fd) {
     auto it = tcp_conns_.find(fd);
     if (it == tcp_conns_.end()) return;
@@ -1619,7 +1654,12 @@ private:
       destroyTcpConn(fd);
       return;
     }
-    if (!conn.query_pending) destroyTcpConn(fd);
+    if (conn.query_pending) return;
+    if (!conn.in.empty()) {
+      dispatchTcpFrames(fd);
+      return;
+    }
+    destroyTcpConn(fd);
   }
 
   void handleTcpClientEvent(int fd, short revents) {
@@ -1652,21 +1692,7 @@ private:
 
         TcpConn& conn = conn_it->second;
         conn.in.insert(conn.in.end(), io_buf_.begin(), io_buf_.begin() + n);
-        while (!conn.query_pending && conn.out.empty() && conn.in.size() >= 2) {
-          const uint16_t length = readU16(conn.in.data());
-          if (length == 0) {
-            destroyTcpConn(fd);
-            return;
-          }
-          if (conn.in.size() >= 2 + length) {
-            vector<uint8_t> request(conn.in.begin() + 2, conn.in.begin() + 2 + length);
-            const ClientAddress peer = conn.peer;
-            conn.in.erase(conn.in.begin(), conn.in.begin() + 2 + length);
-            processRequest(std::move(request), true, fd, peer);
-            continue;
-          }
-          break;
-        }
+        dispatchTcpFrames(fd);
       }
     }
 
@@ -1853,7 +1879,8 @@ private:
     if (stats_dirty_ && !options_.stats_path.empty() && stats_flush_at_ < next) {
       next = stats_flush_at_;
     }
-    if (query_log_ != nullptr && query_log_flush_at_ < next) {
+    if (query_log_ != nullptr && query_log_pending_bytes_ > 0 &&
+        query_log_flush_at_ < next) {
       next = query_log_flush_at_;
     }
     for (const auto& entry : queries_) {

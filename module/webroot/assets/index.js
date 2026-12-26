@@ -7,14 +7,16 @@
     if (typeof ksu < "u" && typeof ksu.exec == "function") { It = ksu; }
     else if (typeof ap < "u" && typeof ap.exec == "function") { It = ap; }
 
-    function exec(cmd, env) {
+    function exec(cmd, env, timeoutMs = 30000) {
         return new Promise((resolve) => {
             if (!It) { resolve({ e: -1, s: "", r: "" }); return; }
             const cb = "_mc" + rr++;
             let settled = false;
+            let timer = null;
             window[cb] = (code, out, err) => {
                 if (settled) return;
                 settled = true;
+                if (timer !== null) clearTimeout(timer);
                 delete window[cb];
                 resolve({
                     e: code || 0,
@@ -22,13 +24,24 @@
                     r: (err || "").replace(/\r/g, "")
                 });
             };
-            It.exec(cmd, env ? JSON.stringify({ env }) : "{}", cb);
-            setTimeout(() => {
-                if (settled) return;
-                settled = true;
-                delete window[cb];
-                resolve({ e: -1, s: "", r: "command timeout" });
-            }, 10000);
+            try {
+                It.exec(cmd, env ? JSON.stringify({ env }) : "{}", cb);
+            } catch (err) {
+                if (!settled) {
+                    settled = true;
+                    delete window[cb];
+                    resolve({ e: -1, s: "", r: String(err || "exec failed") });
+                }
+                return;
+            }
+            if (!settled) {
+                timer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    delete window[cb];
+                    resolve({ e: -1, s: "", r: "command timeout" });
+                }, timeoutMs > 0 ? timeoutMs : 30000);
+            }
         });
     }
 
@@ -360,7 +373,7 @@
         showActionOutput(header + "\n");
 
         try {
-            const res = await exec(`${aghctl} ${action}`);
+            const res = await exec(`${aghctl} ${action}`, null, 180000);
             let out = (res.s + res.r).trim();
             if (!out) out = t('action.no_output');
             if (res.e !== 0) {
@@ -380,7 +393,7 @@
     };
 
     $('btn-save').onclick = async () => {
-        if (actionBusy || refreshBusy) return;
+        if (actionBusy || !window._loaded) return;
         actionBusy = true;
         $('btn-save').disabled = true;
         const patch = {};
@@ -397,7 +410,7 @@
 
         // One process validates and rewrites agh.json atomically.
         try {
-            const res = await exec(`${aghctl} config set --json ${shQuote(JSON.stringify(patch))}`);
+            const res = await exec(`${aghctl} config set --json ${shQuote(JSON.stringify(patch))}`, null, 60000);
             showToast(res.e === 0 ? t("toast.saved") : t("toast.save_failed"));
         } finally {
             actionBusy = false;
@@ -708,7 +721,8 @@
         try {
             const res = await exec(
                 `${aghctl} history --json --search ${shQuote(search)} --status ${shQuote(status)}` +
-                ` --type ${shQuote(type)} --offset ${nextOffset} --limit ${historyState.limit} 2>/dev/null`
+                ` --type ${shQuote(type)} --offset ${nextOffset} --limit ${historyState.limit} 2>/dev/null`,
+                null, 60000
             );
             let data = null;
             try {
@@ -752,7 +766,7 @@
 
     $('btn-debug').onclick = async () => {
         showToast(t("toast.generating"));
-        await exec(`${aghctl} debug 2>/dev/null`);
+        await exec(`${aghctl} debug 2>/dev/null`, null, 120000);
         showToast(`${t("toast.generated")} ${debugLogPath}`);
     };
 

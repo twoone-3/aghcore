@@ -10,10 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <functional>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <string>
 #include <vector>
 
@@ -41,54 +38,60 @@ bool parseCount(const char* text, long& out) {
   return true;
 }
 
-void collectReverseLines(const string& path, size_t needed,
+bool isOtherQtype(const string& qtype) {
+  if (qtype.empty()) return false;
+  static const char* const known[] = {
+      "a", "aaaa", "https", "cname", "txt", "mx", "srv", "ptr",
+  };
+  for (const char* value : known) {
+    if (qtype == value) return false;
+  }
+  return true;
+}
+
+void collectReverseLines(const string& path, size_t page_offset, size_t page_limit,
+                         bool unfiltered,
                          const std::function<bool(const json::Value&)>& accept,
-                         vector<json::Value>& matched) {
-  if (matched.size() >= needed) return;
-  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return;
-  struct stat st{};
-  if (fstat(fd, &st) != 0 || st.st_size <= 0) {
-    close(fd);
-    return;
-  }
-  const off_t start = st.st_size > 2 * 1024 * 1024 ? st.st_size - 2 * 1024 * 1024 : 0;
-  if (lseek(fd, start, SEEK_SET) < 0) {
-    close(fd);
-    return;
-  }
+                         vector<json::Value>& page_items, size_t& total) {
   string text;
-  text.reserve(static_cast<size_t>(st.st_size - start));
-  char buffer[8192];
-  ssize_t got;
-  while ((got = read(fd, buffer, sizeof buffer)) > 0) {
-    text.append(buffer, static_cast<size_t>(got));
-  }
-  close(fd);
-  if (start > 0) {
-    const size_t newline = text.find('\n');
-    if (newline != string::npos) text.erase(0, newline + 1);
-  }
+  if (!readFile(path, text)) return;
   json::Reader reader;
   size_t end = text.size();
-  while (end > 0 && matched.size() < needed) {
+  while (end > 0) {
     while (end > 0 && text[end - 1] == '\n') --end;
     if (end == 0) break;
     const size_t newline = text.rfind('\n', end - 1);
-    size_t begin = newline == string::npos ? 0 : newline + 1;
+    const size_t begin = newline == string::npos ? 0 : newline + 1;
     string line = text.substr(begin, end - begin);
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (!trim(line).empty()) {
-      json::Value parsed;
-      if (reader.parse(line, parsed) && parsed.isObject() && accept(parsed)) {
-        matched.push_back(std::move(parsed));
+    const string trimmed = trim(line);
+    if (!trimmed.empty()) {
+      if (unfiltered) {
+        if (trimmed.front() == '{' && trimmed.back() == '}') {
+          const size_t index = total++;
+          if (index >= page_offset && page_items.size() < page_limit) {
+            json::Value parsed;
+            if (reader.parse(line, parsed) && parsed.isObject()) {
+              page_items.push_back(std::move(parsed));
+            } else {
+              --total;
+            }
+          }
+        }
+      } else {
+        json::Value parsed;
+        if (reader.parse(line, parsed) && parsed.isObject() && accept(parsed)) {
+          const size_t index = total++;
+          if (index >= page_offset && page_items.size() < page_limit) {
+            page_items.push_back(std::move(parsed));
+          }
+        }
       }
     }
     if (newline == string::npos) break;
     end = newline;
   }
 }
-
 
 void printUsage() {
   std::fprintf(stderr,
@@ -159,18 +162,12 @@ int cmdHistory(const Config& cfg, int argc, char** argv) {
 
   const string needle = toLower(search);
   const string wanted_type = toLower(type);
-  vector<json::Value> matched;
-  const size_t needed = static_cast<size_t>(offset) + static_cast<size_t>(limit);
   auto accept = [&](const json::Value& item) {
     if (!status.empty() && toLower(fieldString(item, "status")) != status) return false;
     if (!wanted_type.empty()) {
       const string qtype = toLower(fieldString(item, "qtype"));
       if (wanted_type == "other") {
-        if (qtype == "a" || qtype == "aaaa" || qtype == "txt" || qtype == "mx" ||
-            qtype == "ns" || qtype == "soa" || qtype == "srv" || qtype == "ptr" ||
-            qtype == "cname" || qtype == "caa") {
-          return false;
-        }
+        if (!isOtherQtype(qtype)) return false;
       } else if (qtype != wanted_type) {
         return false;
       }
@@ -186,17 +183,19 @@ int cmdHistory(const Config& cfg, int argc, char** argv) {
     }
     return true;
   };
-  collectReverseLines(pathJoin(LOG_DIR, "query.log"), needed, accept, matched);
-  collectReverseLines(pathJoin(LOG_DIR, "query.log.1"), needed, accept, matched);
 
-  const size_t total = matched.size();
-  const size_t start = static_cast<size_t>(offset) < total ? static_cast<size_t>(offset) : total;
-  const size_t count =
-      std::min(static_cast<size_t>(limit), total > start ? total - start : static_cast<size_t>(0));
+  const bool unfiltered = status.empty() && wanted_type.empty() && needle.empty();
+  vector<json::Value> page_items;
+  size_t total = 0;
+  const size_t page_offset = static_cast<size_t>(offset);
+  const size_t page_limit = static_cast<size_t>(limit);
+  collectReverseLines(pathJoin(LOG_DIR, "query.log"), page_offset, page_limit, unfiltered,
+                      accept, page_items, total);
+  collectReverseLines(pathJoin(LOG_DIR, "query.log.1"), page_offset, page_limit, unfiltered,
+                      accept, page_items, total);
 
   if (!json_output) {
-    for (size_t i = 0; i < count; ++i) {
-      const json::Value& item = matched[start + i];
+    for (const json::Value& item : page_items) {
       string line = fieldString(item, "time");
       line += " ";
       line += fieldString(item, "status");
@@ -226,8 +225,8 @@ int cmdHistory(const Config& cfg, int argc, char** argv) {
   json::Value items;
   items.append(json::Value());
   items.remove(static_cast<size_t>(0));
-  for (size_t i = 0; i < count; ++i) {
-    items.append(matched[start + i]);
+  for (const json::Value& item : page_items) {
+    items.append(item);
   }
 
   json::Value out;

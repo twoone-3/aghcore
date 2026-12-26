@@ -153,6 +153,9 @@ bool parseQuery(const vector<uint8_t>& msg, ParsedQuery& query) {
   offset += 4;
   query.question_end = offset;
   query.edns = false;
+  query.edns_do = false;
+  query.edns_ecs = false;
+  query.ecs_option.clear();
   query.udp_size = 512;
 
   const uint16_t ancount = readU16(msg.data() + 6);
@@ -170,12 +173,31 @@ bool parseQuery(const vector<uint8_t>& msg, ParsedQuery& query) {
     const uint16_t rdlength = readU16(msg.data() + offset + 8);
     if (offset + 10 + rdlength > msg.size()) return false;
 
-    if (type == TYPE_OPT && !query.edns) {
-      query.edns = true;
-      uint16_t size = cls;
-      if (size < 512) size = 512;
-      if (size > 4096) size = 4096;
-      query.udp_size = size;
+    if (type == TYPE_OPT) {
+      if (!query.edns) {
+        query.edns = true;
+        uint16_t size = cls;
+        if (size < 512) size = 512;
+        if (size > 4096) size = 4096;
+        query.udp_size = size;
+      }
+      const uint32_t extended_ttl = readU32(msg.data() + offset + 4);
+      if ((extended_ttl & 0x8000u) != 0) query.edns_do = true;
+      const size_t rdata_start = offset + 10;
+      const size_t rdata_end = rdata_start + rdlength;
+      size_t option_pos = rdata_start;
+      while (option_pos + 4 <= rdata_end) {
+        const uint16_t option_code = readU16(msg.data() + option_pos);
+        const uint16_t option_len = readU16(msg.data() + option_pos + 2);
+        option_pos += 4;
+        if (option_pos + option_len > rdata_end) break;
+        if (option_code == 8 && !query.edns_ecs) {
+          query.edns_ecs = true;
+          query.ecs_option.assign(reinterpret_cast<const char*>(msg.data() + option_pos),
+                                  option_len);
+        }
+        option_pos += option_len;
+      }
     }
     offset += 10 + rdlength;
   }
