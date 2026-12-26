@@ -1,6 +1,7 @@
 #include "runtime.h"
 #include "constants.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -210,29 +211,57 @@ bool tailFile(const string& path, int lines, string& out) {
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
 
+  if (lines <= 0) return false;
   struct stat st{};
   if (fstat(fd, &st) != 0 || st.st_size <= 0) {
     close(fd);
     return false;
   }
 
-  const off_t start = (st.st_size > 256 * 1024) ? st.st_size - 256 * 1024 : 0;
-  if (lseek(fd, start, SEEK_SET) < 0) {
-    close(fd);
-    return false;
-  }
-
-  string data;
-  data.reserve(static_cast<size_t>(st.st_size - start));
-  char buffer[8192];
-  ssize_t got;
-  while ((got = read(fd, buffer, sizeof buffer)) > 0) {
-    data.append(buffer, static_cast<size_t>(got));
+  const off_t file_size = st.st_size;
+  const size_t wanted = static_cast<size_t>(lines);
+  const size_t chunk_size = 8192;
+  vector<string> chunks;
+  size_t newline_count = 0;
+  off_t read_pos = file_size;
+  while (read_pos > 0) {
+    const size_t want = static_cast<size_t>(
+        std::min<off_t>(static_cast<off_t>(chunk_size), read_pos));
+    read_pos -= static_cast<off_t>(want);
+    if (lseek(fd, read_pos, SEEK_SET) < 0) {
+      close(fd);
+      return false;
+    }
+    string chunk(want, '\0');
+    size_t got = 0;
+    while (got < want) {
+      const ssize_t n = read(fd, chunk.data() + got, want - got);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        close(fd);
+        return false;
+      }
+      if (n == 0) break;
+      got += static_cast<size_t>(n);
+    }
+    chunk.resize(got);
+    if (chunk.empty()) break;
+    for (const char c : chunk) {
+      if (c == '\n') ++newline_count;
+    }
+    chunks.push_back(std::move(chunk));
+    if (newline_count > wanted + 1) break;
   }
   close(fd);
+
+  string data;
+  size_t total_size = 0;
+  for (const string& chunk : chunks) total_size += chunk.size();
+  data.reserve(total_size);
+  for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) data += *it;
   if (data.empty()) return false;
 
-  if (start > 0) {
+  if (read_pos > 0) {
     const size_t newline = data.find('\n');
     if (newline == string::npos) return false;
     data.erase(0, newline + 1);

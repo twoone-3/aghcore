@@ -158,7 +158,7 @@ if [ -f "$CONFIG_FILE" ]; then
   START_TIME=$(date +%s)
   while true; do
     NOW_TIME=$(date +%s)
-    timeout 1 getevent -lc 1 2>&1 | grep KEY_VOLUME >"$TMPDIR/events"
+    timeout 5 getevent -lc 1 2>&1 | grep KEY_VOLUME >"$TMPDIR/events"
     if [ $((NOW_TIME - START_TIME)) -gt 29 ]; then
       info "- ⏰ No input detected after 30 seconds, defaulting to keep old configuration." "- ⏰ 30秒无输入，默认保留原配置。"
       extract_keep_config

@@ -24,6 +24,7 @@ WebUI 的“DNS 上游”和“引导 DNS”使用多行文本框，每行填写
         ],
         "cache": 1024,
         "cache_optimistic": true,
+        "query_log": true,
         "filter_interval": 86400,
         "filters": [
             {
@@ -101,6 +102,7 @@ IPv6 DNS 自动处理：检测到 `ip6tables` NAT `REDIRECT` 可用时，IPv6 DN
 | `cache` | `1024` | 缓存条数（`0..1000000`），`0` 关闭；缓存正向响应和带 SOA 的 NXDOMAIN/NODATA |
 | `timeout` | `5000` | 单次上游尝试超时（毫秒，`100..60000`） |
 | `cache_optimistic` | `true` | 缓存过期后 1 小时内可返回 TTL=0 的旧结果并后台刷新 |
+| `query_log` | `true` | 是否写入 `/data/adb/aghcore/logs/query.log` 查询历史；关闭可减少磁盘写入，WebUI 请求历史将没有新记录 |
 | `filter_interval` | `86400` | 更新源默认间隔（秒，`0..2592000`）；`0` 关闭所有自动更新 |
 
 支持规则语法：`||domain^`（含 `||domain*^` / `||domain?^` 域名通配符）、`*substring*` / `*glob*`、`@@` 例外、hosts 行 `0.0.0.0 domain`、`$important`、`$badfilter`。DoH 使用 TLS 1.2/1.3 + HTTP/2（ALPN `h2`），不会回退 HTTP/1.1；TLS 证书校验使用 `SSL_CERT_DIR` 或 Android 系统 CA。

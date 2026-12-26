@@ -93,7 +93,9 @@ struct RuleMatchInfo {
 struct PatternGroup {
   std::unordered_map<std::string, uint32_t, StringViewHash, StringViewEqual> suffixes;
   std::vector<std::pair<std::string, uint32_t>> domain_globs;
+  std::array<std::vector<std::pair<std::string, uint32_t>>, 256> domain_globs_by_first;
   std::vector<std::pair<std::string, uint32_t>> globs;
+  std::array<std::vector<std::pair<std::string, uint32_t>>, 256> globs_by_first;
 
   bool match(std::string_view qname, bool& glob, bool& domain_glob, std::string& pattern,
              uint32_t& source) const;

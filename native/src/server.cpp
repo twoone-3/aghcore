@@ -292,7 +292,7 @@ public:
       }
       flushStats(false);
       flushQueryLog(false);
-      processTimeouts(now);
+      if (now >= next_timeout_check_) processTimeouts(now);
       pollOnce();
     }
 
@@ -858,6 +858,15 @@ private:
     if (attempt.serial != 0) tls_attempts_.erase(attempt.serial);
   }
 
+  void noteTimeoutDeadline(Clock::time_point deadline) {
+    if (deadline < next_timeout_check_) next_timeout_check_ = deadline;
+  }
+
+  void setTcpDeadline(TcpConn& conn) {
+    conn.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+    noteTimeoutDeadline(conn.deadline);
+  }
+
   void releaseAttemptSocket(Attempt& attempt) {
     if (attempt.shared_udp) {
       if (attempt.upstream_index < udp_sockets_.size()) {
@@ -1060,6 +1069,7 @@ private:
       // The worker enforces timeout_ms; leave a small margin so the main
       // loop does not discard a job that is just finishing.
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms * 2 + 1000);
+      noteTimeoutDeadline(attempt.deadline);
       attempt.tls_cancel = std::make_shared<std::atomic<bool>>(false);
       tls_attempts_[attempt.serial] = {qid, attempt_index};
       tls_client_->submit(qid, attempt.serial, attempt.upstream_index, std::move(request),
@@ -1091,6 +1101,7 @@ private:
       attempt.shared_udp = true;
       attempt.state = Attempt::State::Udp;
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+      noteTimeoutDeadline(attempt.deadline);
       udp_sockets_[attempt.upstream_index].pending[id] = {qid, attempt_index};
       return true;
     }
@@ -1115,6 +1126,7 @@ private:
     if (rc == 0) {
       attempt.state = Attempt::State::TcpSending;
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+      noteTimeoutDeadline(attempt.deadline);
       string send_error;
       if (!sendAttemptTcp(qid, attempt_index, send_error)) {
         return fail(send_error);
@@ -1124,6 +1136,7 @@ private:
     if (errno == EINPROGRESS) {
       attempt.state = Attempt::State::TcpConnecting;
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+      noteTimeoutDeadline(attempt.deadline);
       return true;
     }
     return fail("TCP connect failed");
@@ -1534,7 +1547,7 @@ private:
       conn.out.resize(2);
       writeU16(conn.out, 0, static_cast<uint16_t>(response.size()));
       conn.out.insert(conn.out.end(), response.begin(), response.end());
-      conn.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+      setTcpDeadline(conn);
       return;
     }
 
@@ -1670,7 +1683,7 @@ private:
             auto conn = tcp_conns_.find(tcp_fd);
             if (conn == tcp_conns_.end()) return;
             conn->second.query_pending = true;
-            conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+            setTcpDeadline(conn->second);
           }
           Query& promoted = existing->second;
           promoted.background = false;
@@ -1689,7 +1702,7 @@ private:
           auto conn = tcp_conns_.find(tcp_fd);
           if (conn == tcp_conns_.end()) return;
           conn->second.query_pending = true;
-          conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+          setTcpDeadline(conn->second);
         }
         QueryWaiter waiter;
         waiter.from_tcp = from_tcp;
@@ -1737,7 +1750,7 @@ private:
         return;
       }
       conn->second.query_pending = true;
-      conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+      setTcpDeadline(conn->second);
     }
 
     startQueryAttempts(qid);
@@ -1800,7 +1813,7 @@ private:
       }
       TcpConn conn;
       conn.peer = from;
-      conn.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+      setTcpDeadline(conn);
       tcp_conns_.emplace(fd, std::move(conn));
     }
   }
@@ -1825,7 +1838,7 @@ private:
             auto conn = tcp_conns_.find(query.client_tcp_fd);
             if (conn != tcp_conns_.end()) {
               conn->second.query_pending = true;
-              conn->second.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
+              setTcpDeadline(conn->second);
             }
           }
           promoted = true;
@@ -2130,19 +2143,22 @@ private:
       const Clock::time_point soon = now + std::chrono::milliseconds(100);
       if (soon < next) next = soon;
     }
+    Clock::time_point min_deadline = Clock::time_point::max();
     for (const auto& entry : queries_) {
       for (const Attempt& attempt : entry.second.attempts) {
-        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed &&
-            attempt.deadline < next) {
-          next = attempt.deadline;
+        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed) {
+          if (attempt.deadline < min_deadline) min_deadline = attempt.deadline;
+          if (attempt.deadline < next) next = attempt.deadline;
         }
       }
     }
     for (const auto& entry : tcp_conns_) {
-      if (!entry.second.query_pending && entry.second.deadline < next) {
-        next = entry.second.deadline;
+      if (!entry.second.query_pending) {
+        if (entry.second.deadline < min_deadline) min_deadline = entry.second.deadline;
+        if (entry.second.deadline < next) next = entry.second.deadline;
       }
     }
+    next_timeout_check_ = min_deadline;
     int timeout_ms =
         static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count());
     if (timeout_ms < 0) timeout_ms = 0;
@@ -2217,6 +2233,7 @@ private:
   vector<RuleFileStamp> rules_stamps_;
   Clock::time_point next_rule_check_{};
   Clock::time_point next_tls_prune_{};
+  Clock::time_point next_timeout_check_{};
   FILE* query_log_ = nullptr;
   size_t query_log_bytes_ = 0;
   size_t query_log_pending_bytes_ = 0;

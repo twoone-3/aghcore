@@ -397,10 +397,9 @@ int cmdStart(const Config& cfg) {
 
   const int core_pid = static_cast<int>(pid);
   if (!waitForAghPid(core_pid, 10)) {
-    logMsg(cfg, "😭 Error occurred, check logs for details",
-           "😭 出现错误，请检查日志以获取详细信息");
+    logMsg(cfg, "😭 Error occurred, check logs for details (run `aghctl debug` for a report)",
+           "😭 出现错误，请检查日志以获取详细信息（可运行 `aghctl debug` 生成报告）");
     updateDescription(cfg, "🔴 Error occurred", "🔴 启动过程出现错误");
-    cmdDebug(cfg);
     return 1;
   }
   writeFileAtomic(CORE_PID_PATH, to_string(core_pid) + "\n", 0644);
@@ -419,10 +418,11 @@ int cmdStart(const Config& cfg) {
            "DNS 监听已就绪，端口 " + to_string(cfg.redir_port));
   } else if (ready == 1) {
     cmdIptables(cfg, false);
-    logMsg(cfg, "😭 " + selected + " exited during startup, check logs for details",
-           "😭 " + selected + " 启动过程中退出，请检查日志以获取详细信息");
+    logMsg(cfg,
+           "😭 " + selected + " exited during startup, check logs for details "
+           "(run `aghctl debug` for a report)",
+           "😭 " + selected + " 启动过程中退出，请检查日志以获取详细信息（可运行 `aghctl debug` 生成报告）");
     updateDescription(cfg, "🔴 Error occurred", "🔴 启动过程出现错误");
-    cmdDebug(cfg);
     return 1;
   } else {
     logMsg(cfg,

@@ -172,6 +172,7 @@ json::Value configValue(const Config& cfg) {
   core["cache"] = cfg.cache;
   core["timeout"] = cfg.timeout;
   core["cache_optimistic"] = cfg.cache_optimistic;
+  core["query_log"] = cfg.query_log;
   core["filter_interval"] = cfg.filter_interval;
   core["filters"] = filtersValue(cfg.filters);
 
@@ -530,7 +531,7 @@ bool parseConfigDoc(const json::Value& doc, Config& cfg, string& error) {
   if (const json::Value* core = optionalObject(doc, "aghcore", "aghcore", error)) {
     if (!checkKeys(*core,
                    {"upstreams", "upstream_mode", "bootstrap", "block_mode", "rules", "cache",
-                    "timeout", "cache_optimistic", "filter_interval", "filters"},
+                    "timeout", "cache_optimistic", "query_log", "filter_interval", "filters"},
                    "aghcore.", error)) {
       return false;
     }
@@ -544,6 +545,7 @@ bool parseConfigDoc(const json::Value& doc, Config& cfg, string& error) {
                  error) ||
         !readBool(*core, "cache_optimistic", "aghcore.cache_optimistic", cfg.cache_optimistic,
                   error) ||
+        !readBool(*core, "query_log", "aghcore.query_log", cfg.query_log, error) ||
         !readInt(*core, "filter_interval", "aghcore.filter_interval", FILTER_INTERVAL_MIN,
                  FILTER_INTERVAL_MAX, cfg.filter_interval, error)) {
       return false;
@@ -717,7 +719,8 @@ bool parseFiltersValue(const string& raw, vector<FilterSource>& out, string& err
 bool setConfigValue(Config& cfg, const string& key, const string& raw, string& error) {
   const string value = trim(raw);
 
-  if (key == "module.enable_iptables" || key == "aghcore.cache_optimistic") {
+  if (key == "module.enable_iptables" || key == "aghcore.cache_optimistic" ||
+      key == "aghcore.query_log") {
     bool parsed = false;
     if (!parseBoolText(value, parsed)) {
       error = key + " must be true or false";
@@ -725,8 +728,10 @@ bool setConfigValue(Config& cfg, const string& key, const string& raw, string& e
     }
     if (key == "module.enable_iptables")
       cfg.enable_iptables = parsed;
-    else
+    else if (key == "aghcore.cache_optimistic")
       cfg.cache_optimistic = parsed;
+    else
+      cfg.query_log = parsed;
     return true;
   }
 
@@ -947,6 +952,7 @@ vector<string> configKeys() {
       "aghcore.cache",
       "aghcore.timeout",
       "aghcore.cache_optimistic",
+      "aghcore.query_log",
       "aghcore.filter_interval",
       "aghcore.filters",
   };

@@ -82,6 +82,8 @@ window.AGH_LOCALES["en"] = {
     "aghcore.rules_desc": "Space separated extra rule files; user rules are always loaded",
     "aghcore.cache_optimistic": "Optimistic Cache",
     "aghcore.cache_optimistic_desc": "Serve stale cache and refresh in the background",
+    "aghcore.query_log": "Query History Log",
+    "aghcore.query_log_desc": "Write queries to query.log for WebUI request history",
     "aghcore.filter_interval": "Rule Update Interval (s)",
     "aghcore.filter_interval_desc": "Seconds between rule updates; 0 disables automatic updates",
     "aghcore.filters": "Rule Update Sources",

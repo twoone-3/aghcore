@@ -51,6 +51,7 @@
     let actionBusy = false;
     let refreshBusy = false;
     let currentTab = "settings";
+    let configDirty = false;
     const elements = {
         statusText: $('status-text'),
         statusContainer: $('status-container'),
@@ -72,6 +73,7 @@
             'aghcore.cache': $('conf-cache'),
             'aghcore.timeout': $('conf-timeout'),
             'aghcore.cache_optimistic': $('conf-cache_optimistic'),
+            'aghcore.query_log': $('conf-query_log'),
             'aghcore.filter_interval': $('conf-filter_interval')
         },
         filterList: $('filter-list'),
@@ -80,6 +82,13 @@
         aghcoreCard: $('aghcore-settings'),
         queryLogButton: document.querySelector('[data-log="query"]')
     };
+
+    for (const k in elements.fields) {
+        const el = elements.fields[k];
+        if (!el) continue;
+        el.addEventListener('input', () => { configDirty = true; });
+        el.addEventListener('change', () => { configDirty = true; });
+    }
 
     function getConfigValue(conf, path) {
         return path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), conf);
@@ -182,6 +191,7 @@
             remove.onclick = () => {
                 if (!window.confirm(t('aghcore.filter_confirm_delete').replace('{name}', item.name || ''))) return;
                 filterItems.splice(index, 1);
+                configDirty = true;
                 renderFilterTable();
             };
             actionsCell.append(edit, remove);
@@ -231,6 +241,7 @@
             }
             const dialog = $('filter-dialog');
             if (dialog && dialog.open) dialog.close();
+            configDirty = true;
             renderFilterTable();
         });
         $('filter-edit-cancel').onclick = () => {
@@ -303,11 +314,7 @@
         if (refreshBusy || actionBusy) return;
         refreshBusy = true;
         try {
-            const res = await exec(
-                window._loaded
-                    ? `${aghctl} status --json --brief 2>/dev/null`
-                    : `${aghctl} status --json 2>/dev/null`
-            );
+            const res = await exec(`${aghctl} status --json 2>/dev/null`);
             let data = null;
             try {
                 data = JSON.parse((res.s || "").trim() || "{}");
@@ -337,7 +344,7 @@
                 elements.pidBadge.classList.add("hidden");
             }
 
-            if (!window._loaded) {
+            if (!window._loaded || !configDirty) {
                 const conf = data.config || {};
                 for (let k in elements.fields) {
                     const el = elements.fields[k];
@@ -409,13 +416,17 @@
         }
 
         // One process validates and rewrites agh.json atomically.
+        let saved = false;
         try {
             const res = await exec(`${aghctl} config set --json ${shQuote(JSON.stringify(patch))}`, null, 60000);
-            showToast(res.e === 0 ? t("toast.saved") : t("toast.save_failed"));
+            saved = res.e === 0;
+            showToast(saved ? t("toast.saved") : t("toast.save_failed"));
+            if (saved) configDirty = false;
         } finally {
             actionBusy = false;
             $('btn-save').disabled = false;
         }
+        if (saved) await refresh();
     };
 
 

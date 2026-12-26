@@ -82,6 +82,8 @@ window.AGH_LOCALES["zh"] = {
     "aghcore.rules_desc": "空格分隔的额外规则文件路径；用户规则始终加载",
     "aghcore.cache_optimistic": "乐观缓存",
     "aghcore.cache_optimistic_desc": "缓存过期时先返回旧结果并在后台刷新",
+    "aghcore.query_log": "查询历史日志",
+    "aghcore.query_log_desc": "将查询记录写入 query.log 供 WebUI 请求历史使用",
     "aghcore.filter_interval": "规则更新间隔 (秒)",
     "aghcore.filter_interval_desc": "两次规则更新的间隔秒数，0 禁用自动更新",
     "aghcore.filters": "规则更新源",

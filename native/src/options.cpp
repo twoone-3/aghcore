@@ -74,7 +74,8 @@ bool optionsFromConfig(const Config& cfg, Options& options, string& error) {
     options.rules_paths.push_back(USER_RULES_PATH);
   }
   options.filter_interval = cfg.filter_interval;
-  options.query_log_path = pathJoin(LOG_DIR, "query.log");
+  options.query_log_path =
+      cfg.query_log ? pathJoin(LOG_DIR, "query.log") : string();
   options.stats_path = pathJoin(RUN_DIR, "aghcore-stats.json");
 
   for (const string& spec : cfg.upstreams) {

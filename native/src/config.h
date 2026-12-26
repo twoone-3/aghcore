@@ -42,6 +42,7 @@ struct Config {
   int cache{DEFAULT_CACHE};
   int timeout{DEFAULT_TIMEOUT_MS};
   bool cache_optimistic{true};
+  bool query_log{true};
   int filter_interval{DEFAULT_FILTER_INTERVAL};
   std::vector<FilterSource> filters;
 

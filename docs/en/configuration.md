@@ -24,6 +24,7 @@ Configuration lives at `/data/adb/aghcore/agh.json` and is parsed by the bundled
         ],
         "cache": 1024,
         "cache_optimistic": true,
+        "query_log": true,
         "filter_interval": 86400,
         "filters": [
             {
@@ -101,6 +102,7 @@ IPv6 DNS is handled automatically: when `ip6tables` NAT `REDIRECT` is available,
 | `cache` | `1024` | Cache entries (`0..1000000`); `0` disables; caches positive answers and NXDOMAIN/NODATA with SOA |
 | `timeout` | `5000` | Per-upstream attempt timeout in milliseconds (`100..60000`) |
 | `cache_optimistic` | `true` | Serve stale entries with TTL 0 for up to 1 hour while refreshing in the background |
+| `query_log` | `true` | Whether to write the query history log at `/data/adb/aghcore/logs/query.log`; disable to reduce disk writes (WebUI request history will have no new entries) |
 | `filter_interval` | `86400` | Default update interval in seconds (`0..2592000`); `0` disables all automatic updates |
 
 Supported rules: `||domain^` (including `||domain*^` / `||domain?^` domain globs), `*substring*` / `*glob*`, `@@` exceptions, hosts lines `0.0.0.0 domain`, `$important`, `$badfilter`. DoH uses TLS 1.2/1.3 + HTTP/2 (ALPN `h2`) and never falls back to HTTP/1.1; TLS verification uses `SSL_CERT_DIR` or Android system CA.
