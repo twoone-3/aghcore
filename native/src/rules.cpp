@@ -228,6 +228,57 @@ void parseRuleLine(const string& raw_line, uint32_t source_index, vector<RawRule
 
 } // namespace
 
+void GlobIndex::add(const string& pattern_value, uint32_t source) {
+  if (pattern_value.empty()) return;
+  const size_t first = pattern_value.find_first_of("*?");
+  const size_t last = pattern_value.find_last_of("*?");
+  if (first == string::npos || last == string::npos) {
+    wild.emplace_back(pattern_value, source);
+    return;
+  }
+  if (last + 1 < pattern_value.size()) {
+    by_suffix[pattern_value.substr(last + 1)].emplace_back(pattern_value, source);
+  } else if (first > 0) {
+    by_prefix[pattern_value.substr(0, first)].emplace_back(pattern_value, source);
+  } else {
+    wild.emplace_back(pattern_value, source);
+  }
+}
+
+size_t GlobIndex::size() const {
+  size_t count = wild.size();
+  for (const auto& entry : by_suffix) count += entry.second.size();
+  for (const auto& entry : by_prefix) count += entry.second.size();
+  return count;
+}
+
+bool GlobIndex::match(string_view candidate, string& out_pattern, uint32_t& out_source) const {
+  auto match_list = [&](const vector<std::pair<string, uint32_t>>& list) -> bool {
+    for (const auto& entry : list) {
+      if (globMatch(entry.first, candidate)) {
+        out_pattern = entry.first;
+        out_source = entry.second;
+        return true;
+      }
+    }
+    return false;
+  };
+  if (match_list(wild)) return true;
+  if (!by_suffix.empty()) {
+    for (size_t pos = 0; pos < candidate.size(); ++pos) {
+      const auto it = by_suffix.find(candidate.substr(pos));
+      if (it != by_suffix.end() && match_list(it->second)) return true;
+    }
+  }
+  if (!by_prefix.empty()) {
+    for (size_t len = 1; len <= candidate.size(); ++len) {
+      const auto it = by_prefix.find(candidate.substr(0, len));
+      if (it != by_prefix.end() && match_list(it->second)) return true;
+    }
+  }
+  return false;
+}
+
 string RuleMatchInfo::ruleText() const {
   if (!matched) return {};
   string out = allow ? "@@" : "";
@@ -257,26 +308,15 @@ bool PatternGroup::match(string_view qname, bool& glob, bool& domain_glob, strin
     source = it->second;
     return true;
   };
-  auto match_entry_list = [&](const vector<std::pair<string, uint32_t>>& list,
-                              string_view candidate, bool is_domain_glob) -> bool {
-    for (const auto& entry : list) {
-      if (globMatch(entry.first, candidate)) {
-        glob = true;
-        domain_glob = is_domain_glob;
-        pattern = entry.first;
-        source = entry.second;
-        return true;
-      }
-    }
-    return false;
-  };
   auto match_domain_glob = [&](string_view candidate) -> bool {
-    if (match_entry_list(domain_globs, candidate, true)) return true;
-    if (!candidate.empty()) {
-      const unsigned char first = static_cast<unsigned char>(candidate[0]);
-      if (match_entry_list(domain_globs_by_first[first], candidate, true)) return true;
-    }
-    return false;
+    string matched_pattern;
+    uint32_t matched_source = 0;
+    if (!domain_globs.match(candidate, matched_pattern, matched_source)) return false;
+    glob = true;
+    domain_glob = true;
+    pattern = std::move(matched_pattern);
+    source = matched_source;
+    return true;
   };
   if (match_suffix(qname)) return true;
   size_t dot = qname.find('.');
@@ -290,10 +330,16 @@ bool PatternGroup::match(string_view qname, bool& glob, bool& domain_glob, strin
     if (match_domain_glob(qname.substr(dot + 1))) return true;
     dot = qname.find('.', dot + 1);
   }
-  if (match_entry_list(globs, qname, false)) return true;
-  if (!qname.empty()) {
-    const unsigned char first = static_cast<unsigned char>(qname[0]);
-    if (match_entry_list(globs_by_first[first], qname, false)) return true;
+  if (!globs.empty()) {
+    string matched_pattern;
+    uint32_t matched_source = 0;
+    if (globs.match(qname, matched_pattern, matched_source)) {
+      glob = true;
+      domain_glob = false;
+      pattern = std::move(matched_pattern);
+      source = matched_source;
+      return true;
+    }
   }
   return false;
 }
@@ -332,10 +378,7 @@ const string& RuleSet::sourceName(uint32_t source_index) const {
 
 size_t RuleSet::size() const {
   auto group_size = [](const PatternGroup& group) {
-    size_t count = group.suffixes.size() + group.domain_globs.size() + group.globs.size();
-    for (const auto& list : group.domain_globs_by_first) count += list.size();
-    for (const auto& list : group.globs_by_first) count += list.size();
-    return count;
+    return group.suffixes.size() + group.domain_globs.size() + group.globs.size();
   };
   return group_size(allow_normal) + group_size(allow_important) +
          group_size(block_normal) + group_size(block_important);
@@ -386,19 +429,9 @@ bool loadRulesFiles(const vector<string>& paths, RuleSet& rules, string& error) 
       group = rule.important ? &rules.block_important : &rules.block_normal;
     }
     if (rule.domain_glob) {
-      if (!rule.pattern.empty() && rule.pattern[0] != '*' && rule.pattern[0] != '?') {
-        group->domain_globs_by_first[static_cast<unsigned char>(rule.pattern[0])].emplace_back(
-            rule.pattern, rule.source_index);
-      } else {
-        group->domain_globs.emplace_back(rule.pattern, rule.source_index);
-      }
+      group->domain_globs.add(rule.pattern, rule.source_index);
     } else if (rule.glob) {
-      if (!rule.pattern.empty() && rule.pattern[0] != '*' && rule.pattern[0] != '?') {
-        group->globs_by_first[static_cast<unsigned char>(rule.pattern[0])].emplace_back(
-            rule.pattern, rule.source_index);
-      } else {
-        group->globs.emplace_back(rule.pattern, rule.source_index);
-      }
+      group->globs.add(rule.pattern, rule.source_index);
     } else {
       group->suffixes.insert({rule.pattern, rule.source_index});
     }

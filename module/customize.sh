@@ -18,6 +18,7 @@ info "- 🚀 Installing AGH Core for $ARCH" "- 🚀 开始安装 AGH Core for $A
 
 AGH_DIR="/data/adb/aghcore"
 BIN_DIR="$AGH_DIR/bin"
+TESTS_DIR="$AGH_DIR/tests"
 CONFIG_FILE="$AGH_DIR/agh.json"
 DATA_DIR="$AGH_DIR/data"
 FILTER_DIR="$DATA_DIR/filters"
@@ -26,7 +27,7 @@ RUN_DIR="$AGH_DIR/run"
 BACKUP_DIR="$AGH_DIR/backups"
 
 prepare_dirs() {
-  mkdir -p "$BIN_DIR" "$FILTER_DIR" "$LOG_DIR" "$RUN_DIR" "$BACKUP_DIR"
+  mkdir -p "$BIN_DIR" "$TESTS_DIR" "$FILTER_DIR" "$LOG_DIR" "$RUN_DIR" "$BACKUP_DIR"
 }
 
 check_arch() {
@@ -50,6 +51,7 @@ extract_binaries() {
   unzip -o "$ZIPFILE" "bin/*" -d "$AGH_DIR" >/dev/null 2>&1 || {
     error "- ❌ Failed to extract binary files" "- ❌ 解压二进制文件失败"
   }
+  unzip -o "$ZIPFILE" "tests/*" -d "$AGH_DIR" >/dev/null 2>&1 || true
 }
 
 extract_payload() {
@@ -158,15 +160,23 @@ if [ -f "$CONFIG_FILE" ]; then
   START_TIME=$(date +%s)
   while true; do
     NOW_TIME=$(date +%s)
-    timeout 5 getevent -lc 1 2>&1 | grep KEY_VOLUME >"$TMPDIR/events"
     if [ $((NOW_TIME - START_TIME)) -gt 29 ]; then
       info "- ⏰ No input detected after 30 seconds, defaulting to keep old configuration." "- ⏰ 30秒无输入，默认保留原配置。"
       extract_keep_config
       break
-    elif $(cat $TMPDIR/events | grep -q KEY_VOLUMEUP); then
+    fi
+    REMAIN=$((30 - (NOW_TIME - START_TIME)))
+    timeout "$REMAIN" getevent -lc 1 2>&1 | grep KEY_VOLUME >"$TMPDIR/events"
+    NOW_TIME=$(date +%s)
+    if [ $((NOW_TIME - START_TIME)) -gt 29 ]; then
+      info "- ⏰ No input detected after 30 seconds, defaulting to keep old configuration." "- ⏰ 30秒无输入，默认保留原配置。"
       extract_keep_config
       break
-    elif $(cat $TMPDIR/events | grep -q KEY_VOLUMEDOWN); then
+    fi
+    if grep -q KEY_VOLUMEUP "$TMPDIR/events"; then
+      extract_keep_config
+      break
+    elif grep -q KEY_VOLUMEDOWN "$TMPDIR/events"; then
       extract_no_config
       break
     fi
@@ -179,6 +189,7 @@ fi
 
 info "- 🔐 Setting permissions..." "- 🔐 设置权限..."
 chmod +x "$BIN_DIR/aghctl" "$BIN_DIR/aghcore"
+[ -d "$TESTS_DIR" ] && chmod +x "$TESTS_DIR"/*.sh 2>/dev/null || true
 [ -f "$CONFIG_FILE" ] && chmod 0644 "$CONFIG_FILE"
 chmod +x "$MODPATH"/*.sh
 

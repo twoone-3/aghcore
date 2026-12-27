@@ -112,6 +112,8 @@ window.AGH_LOCALES["en"] = {
     "logs.waiting": "Waiting for logs...",
     "tools.generate_debug": "Generate Debug Report",
     "tools.open_debug": "Open Debug Report",
+    "tools.run_smoke": "Run Smoke Test",
+    "tools.run_benchmark": "Run Benchmark",
     "toast.starting": "Starting...",
     "toast.stopping": "Stopping...",
     "toast.saved": "Configuration saved. Restart the core to apply!",
@@ -119,6 +121,9 @@ window.AGH_LOCALES["en"] = {
     "toast.no_logs": "No logs available",
     "toast.generating": "Generating...",
     "toast.generated": "Generated:",
+    "toast.running_test": "Running test...",
+    "toast.test_passed": "Test passed",
+    "toast.test_failed": "Test failed or timed out",
     "toast.opening_file": "Opening with system application...",
     "toast.open_manager": "Please open from KernelSU/APatch Manager",
 };

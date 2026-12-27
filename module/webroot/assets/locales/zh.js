@@ -112,6 +112,8 @@ window.AGH_LOCALES["zh"] = {
     "logs.waiting": "等待加载中...",
     "tools.generate_debug": "生成诊断报告",
     "tools.open_debug": "本地打开诊断报告",
+    "tools.run_smoke": "运行冒烟测试",
+    "tools.run_benchmark": "运行性能基准",
     "toast.starting": "正在启动...",
     "toast.stopping": "正在停止...",
     "toast.saved": "配置已保存，请重启核心生效！",
@@ -119,6 +121,9 @@ window.AGH_LOCALES["zh"] = {
     "toast.no_logs": "暂无日志",
     "toast.generating": "正在生成...",
     "toast.generated": "已生成至:",
+    "toast.running_test": "正在运行测试...",
+    "toast.test_passed": "测试通过",
+    "toast.test_failed": "测试失败或超时",
     "toast.opening_file": "尝试调用系统程序打开...",
     "toast.open_manager": "请从模块管理器打开",
 };

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace agh {
@@ -115,18 +116,34 @@ inline bool skipName(const uint8_t* data, size_t len, size_t& offset) {
 }
 
 inline void coreLog(const char* format, ...) {
+  char message[1024];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(message, sizeof message, format, args);
+  va_end(args);
+
   const time_t now = std::time(nullptr);
   struct tm local{};
   localtime_r(&now, &local);
   char timestamp[32] = {0};
   std::strftime(timestamp, sizeof timestamp, "%Y-%m-%d %H:%M:%S", &local);
-  std::fprintf(stderr, "[%s] [aghcore] ", timestamp);
-  va_list args;
-  va_start(args, format);
-  std::vfprintf(stderr, format, args);
-  va_end(args);
-  std::fputc('\n', stderr);
-  std::fflush(stderr);
+
+  char line[1280];
+  const int length =
+      std::snprintf(line, sizeof line, "[%s] [aghcore] %s\n", timestamp, message);
+  if (length <= 0) return;
+  size_t remaining = static_cast<size_t>(length);
+  if (remaining >= sizeof line) remaining = sizeof line - 1;
+  const char* data = line;
+  while (remaining > 0) {
+    const ssize_t written = ::write(STDERR_FILENO, data, remaining);
+    if (written < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    data += written;
+    remaining -= static_cast<size_t>(written);
+  }
 }
 
 } // namespace agh

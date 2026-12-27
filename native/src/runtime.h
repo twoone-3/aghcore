@@ -12,7 +12,8 @@ namespace agh {
 bool readFile(const std::string& path, std::string& out);
 bool writeAll(int fd, const std::string& data);
 bool writeFileAtomic(const std::string& path, const std::string& data, mode_t mode,
-                     uid_t uid = static_cast<uid_t>(-1), gid_t gid = static_cast<gid_t>(-1));
+                     uid_t uid = static_cast<uid_t>(-1), gid_t gid = static_cast<gid_t>(-1),
+                     bool sync = true);
 bool isExecutable(const std::string& path);
 
 void logMsg(const Config& cfg, const std::string& english, const std::string& chinese);

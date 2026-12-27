@@ -213,7 +213,7 @@ int cmdDebug(const Config& cfg) {
 
   mkdir(LOG_DIR, 0755);
   const string log_path = pathJoin(LOG_DIR, "debug-report.txt");
-  if (!writeFileAtomic(log_path, out, 0644)) {
+  if (!writeFileAtomic(log_path, out, 0644, static_cast<uid_t>(-1), static_cast<gid_t>(-1), false)) {
     std::fprintf(stderr, "cannot write %s\n", log_path.c_str());
     return 1;
   }

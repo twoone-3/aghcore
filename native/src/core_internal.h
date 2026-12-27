@@ -90,12 +90,25 @@ struct RuleMatchInfo {
   std::string ruleText() const;
 };
 
+struct GlobIndex {
+  std::vector<std::pair<std::string, uint32_t>> wild;
+  std::unordered_map<std::string, std::vector<std::pair<std::string, uint32_t>>, StringViewHash,
+                     StringViewEqual>
+      by_suffix;
+  std::unordered_map<std::string, std::vector<std::pair<std::string, uint32_t>>, StringViewHash,
+                     StringViewEqual>
+      by_prefix;
+
+  void add(const std::string& pattern, uint32_t source);
+  bool match(std::string_view candidate, std::string& pattern, uint32_t& source) const;
+  size_t size() const;
+  bool empty() const { return wild.empty() && by_suffix.empty() && by_prefix.empty(); }
+};
+
 struct PatternGroup {
   std::unordered_map<std::string, uint32_t, StringViewHash, StringViewEqual> suffixes;
-  std::vector<std::pair<std::string, uint32_t>> domain_globs;
-  std::array<std::vector<std::pair<std::string, uint32_t>>, 256> domain_globs_by_first;
-  std::vector<std::pair<std::string, uint32_t>> globs;
-  std::array<std::vector<std::pair<std::string, uint32_t>>, 256> globs_by_first;
+  GlobIndex domain_globs;
+  GlobIndex globs;
 
   bool match(std::string_view qname, bool& glob, bool& domain_glob, std::string& pattern,
              uint32_t& source) const;

@@ -3,6 +3,7 @@
     const ii = "/data/adb/aghcore";
     const debugLogPath = ii + "/logs/debug-report.txt";
     const aghctl = ii + "/bin/aghctl";
+    const testsDir = ii + "/tests";
 
     if (typeof ksu < "u" && typeof ksu.exec == "function") { It = ksu; }
     else if (typeof ap < "u" && typeof ap.exec == "function") { It = ap; }
@@ -783,6 +784,28 @@
     });
     if ($('history-status')) $('history-status').addEventListener('change', () => loadHistory(0));
     if ($('history-type')) $('history-type').addEventListener('change', () => loadHistory(0));
+
+    function showTestOutput(text) {
+        const box = $('test-output');
+        if (!box) return;
+        box.classList.remove('hidden');
+        box.textContent = text;
+        box.scrollTop = box.scrollHeight;
+    }
+
+    async function runTestScript(name, timeoutMs) {
+        const path = `${testsDir}/${name}`;
+        showToast(t("toast.running_test"));
+        showTestOutput(`$ sh ${path}\n${t("toast.loading")}`);
+        const res = await exec(`sh ${shQuote(path)} 2>&1`, null, timeoutMs);
+        const out = ((res.s || "") + (res.r || "")).trim();
+        const status = res.e === 0 ? t("toast.test_passed") : t("toast.test_failed");
+        showTestOutput(`$ sh ${path}\n${out || t("action.no_output")}\n\n[${status}] (exit ${res.e})`);
+        showToast(status);
+    }
+
+    $('btn-run-smoke').onclick = () => runTestScript('device-smoke.sh', 60000);
+    $('btn-run-benchmark').onclick = () => runTestScript('device-benchmark.sh', 120000);
 
     $('btn-debug').onclick = async () => {
         showToast(t("toast.generating"));

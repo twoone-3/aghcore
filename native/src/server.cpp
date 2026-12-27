@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -245,6 +246,8 @@ public:
       coreLog("starting without rules; all queries will be forwarded");
     }
     if (!setupListeners()) return 1;
+    if (!setupEpoll()) return 1;
+    writeReadyFile();
     started_epoch_ = std::time(nullptr);
     openQueryLog();
     flushStats(true);
@@ -265,6 +268,12 @@ public:
       if (!tls_client_->start()) {
         coreLog("cannot start TLS worker; TLS upstreams and rule updates will fail");
         tls_client_.reset();
+      }
+      if (tls_client_ && tls_client_->wakeFd() >= 0) {
+        PollRef wake_ref;
+        wake_ref.kind = PollRef::Kind::TlsWake;
+        wake_ref.fd = tls_client_->wakeFd();
+        addEpoll(wake_ref.fd, wake_ref, EPOLLIN);
       }
     }
     scheduleInitialFilterUpdate();
@@ -292,7 +301,10 @@ public:
       }
       flushStats(false);
       flushQueryLog(false);
-      if (now >= next_timeout_check_) processTimeouts(now);
+      if (now >= next_timeout_check_) {
+        processTimeouts(now);
+        next_timeout_check_ = computeNextTimeout();
+      }
       pollOnce();
     }
 
@@ -335,6 +347,99 @@ private:
   };
 
   bool filterUpdatesEnabled() const { return !filter_sources_.empty(); }
+
+  int epoll_fd_ = -1;
+  std::unordered_map<int, PollRef> epoll_refs_;
+  vector<epoll_event> epoll_events_;
+
+  bool addEpoll(int fd, const PollRef& ref, uint32_t events) {
+    if (epoll_fd_ < 0 || fd < 0) return false;
+    epoll_event ev{};
+    ev.events = events;
+    ev.data.fd = fd;
+    auto it = epoll_refs_.find(fd);
+    if (it != epoll_refs_.end()) {
+      if (epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) return false;
+      it->second = ref;
+      return true;
+    }
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev) != 0) {
+      if (errno != EEXIST || epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) return false;
+    }
+    epoll_refs_[fd] = ref;
+    return true;
+  }
+
+  void removeEpoll(int fd) {
+    if (epoll_fd_ < 0 || fd < 0) return;
+    if (epoll_refs_.erase(fd) > 0) {
+      epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+    }
+  }
+
+  bool setupEpoll() {
+    epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll_fd_ < 0) {
+      coreLog("epoll_create1 failed: %s", std::strerror(errno));
+      return false;
+    }
+    auto add_listener = [&](int fd, PollRef::Kind kind) {
+      PollRef ref;
+      ref.kind = kind;
+      ref.fd = fd;
+      if (!addEpoll(fd, ref, EPOLLIN)) {
+        coreLog("epoll add listener failed: %s", std::strerror(errno));
+        return false;
+      }
+      return true;
+    };
+    return add_listener(udp_fd_, PollRef::Kind::ListenUdp) &&
+           add_listener(tcp_fd_, PollRef::Kind::ListenTcp) &&
+           add_listener(udp6_fd_, PollRef::Kind::ListenUdp) &&
+           add_listener(tcp6_fd_, PollRef::Kind::ListenTcp);
+  }
+
+  void syncTcpConnEpoll(int fd) {
+    auto it = tcp_conns_.find(fd);
+    if (it == tcp_conns_.end()) {
+      removeEpoll(fd);
+      return;
+    }
+    uint32_t events = 0;
+    if (!it->second.query_pending && it->second.out.empty()) events |= EPOLLIN;
+    if (!it->second.out.empty()) events |= EPOLLOUT;
+    PollRef ref;
+    ref.kind = PollRef::Kind::ClientTcp;
+    ref.fd = fd;
+    addEpoll(fd, ref, events);
+  }
+
+  void updateAttemptEpoll(int qid, size_t attempt_index) {
+    auto it = queries_.find(qid);
+    if (it == queries_.end() || attempt_index >= it->second.attempts.size()) return;
+    const Attempt& attempt = it->second.attempts[attempt_index];
+    if (attempt.shared_udp || attempt.fd < 0) return;
+    uint32_t events = 0;
+    switch (attempt.state) {
+      case Attempt::State::Udp:
+      case Attempt::State::TcpReading:
+        events = EPOLLIN;
+        break;
+      case Attempt::State::TcpConnecting:
+      case Attempt::State::TcpSending:
+        events = EPOLLOUT;
+        break;
+      default:
+        removeEpoll(attempt.fd);
+        return;
+    }
+    PollRef ref;
+    ref.kind = PollRef::Kind::QueryFd;
+    ref.fd = attempt.fd;
+    ref.query_id = qid;
+    ref.attempt_index = static_cast<int>(attempt_index);
+    addEpoll(attempt.fd, ref, events);
+  }
 
   int createSocket(int type, int family = AF_INET) {
     const int fd = socket(family, type, 0);
@@ -388,6 +493,26 @@ private:
     return true;
   }
 
+  void writeReadyFile() {
+    mkdir(RUN_DIR, 0755);
+    const string data = std::to_string(getpid()) + " " +
+                        std::to_string(ntohs(options_.listen_addr.sin_port)) + "\n";
+    const int fd = open(READY_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    const char* ptr = data.data();
+    size_t left = data.size();
+    while (left > 0) {
+      const ssize_t n = write(fd, ptr, left);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      ptr += n;
+      left -= static_cast<size_t>(n);
+    }
+    close(fd);
+  }
+
   bool setupListeners() {
     return bindLoopback(AF_INET, SOCK_DGRAM, udp_fd_) &&
            bindLoopback(AF_INET, SOCK_STREAM, tcp_fd_) &&
@@ -439,6 +564,13 @@ private:
       std::fclose(query_log_);
       query_log_ = nullptr;
     }
+    if (epoll_fd_ >= 0) {
+      close(epoll_fd_);
+      epoll_fd_ = -1;
+    }
+    epoll_refs_.clear();
+    epoll_events_.clear();
+    unlink(READY_PATH);
   }
 
   void openQueryLog() {
@@ -862,6 +994,24 @@ private:
     if (deadline < next_timeout_check_) next_timeout_check_ = deadline;
   }
 
+  Clock::time_point computeNextTimeout() const {
+    Clock::time_point best = Clock::time_point::max();
+    for (const auto& entry : queries_) {
+      for (const Attempt& attempt : entry.second.attempts) {
+        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed &&
+            attempt.deadline < best) {
+          best = attempt.deadline;
+        }
+      }
+    }
+    for (const auto& entry : tcp_conns_) {
+      if (!entry.second.query_pending && entry.second.deadline < best) {
+        best = entry.second.deadline;
+      }
+    }
+    return best;
+  }
+
   void setTcpDeadline(TcpConn& conn) {
     conn.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
     noteTimeoutDeadline(conn.deadline);
@@ -877,6 +1027,7 @@ private:
       return;
     }
     if (attempt.fd >= 0) {
+      removeEpoll(attempt.fd);
       close(attempt.fd);
       attempt.fd = -1;
     }
@@ -980,6 +1131,7 @@ private:
       return false;
     }
     attempt.state = Attempt::State::TcpReading;
+    updateAttemptEpoll(qid, attempt_index);
     return true;
   }
 
@@ -1006,6 +1158,11 @@ private:
     }
     sock.fd = fd;
     sock.target = target;
+    PollRef ref;
+    ref.kind = PollRef::Kind::UpstreamUdp;
+    ref.fd = fd;
+    ref.upstream_index = static_cast<int>(upstream_index);
+    addEpoll(fd, ref, EPOLLIN);
     return fd;
   }
 
@@ -1044,6 +1201,7 @@ private:
 
     auto fail = [&](const string& message) {
       if (attempt.fd >= 0 && !attempt.shared_udp) {
+        removeEpoll(attempt.fd);
         close(attempt.fd);
       }
       if (attempt.shared_udp && attempt.upstream_index < udp_sockets_.size()) {
@@ -1127,6 +1285,7 @@ private:
       attempt.state = Attempt::State::TcpSending;
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
       noteTimeoutDeadline(attempt.deadline);
+      updateAttemptEpoll(qid, attempt_index);
       string send_error;
       if (!sendAttemptTcp(qid, attempt_index, send_error)) {
         return fail(send_error);
@@ -1137,6 +1296,7 @@ private:
       attempt.state = Attempt::State::TcpConnecting;
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
       noteTimeoutDeadline(attempt.deadline);
+      updateAttemptEpoll(qid, attempt_index);
       return true;
     }
     return fail("TCP connect failed");
@@ -1332,6 +1492,7 @@ private:
         return;
       }
       current->second.attempts[attempt_index].state = Attempt::State::TcpSending;
+      updateAttemptEpoll(qid, attempt_index);
       string send_error;
       if (!sendAttemptTcp(qid, attempt_index, send_error)) {
         attemptFailed(qid, attempt_index, send_error);
@@ -1548,6 +1709,7 @@ private:
       writeU16(conn.out, 0, static_cast<uint16_t>(response.size()));
       conn.out.insert(conn.out.end(), response.begin(), response.end());
       setTcpDeadline(conn);
+      syncTcpConnEpoll(tcp_fd);
       return;
     }
 
@@ -1815,6 +1977,7 @@ private:
       conn.peer = from;
       setTcpDeadline(conn);
       tcp_conns_.emplace(fd, std::move(conn));
+      syncTcpConnEpoll(fd);
     }
   }
 
@@ -1839,6 +2002,7 @@ private:
             if (conn != tcp_conns_.end()) {
               conn->second.query_pending = true;
               setTcpDeadline(conn->second);
+              syncTcpConnEpoll(query.client_tcp_fd);
             }
           }
           promoted = true;
@@ -1861,6 +2025,7 @@ private:
     }
     auto it = tcp_conns_.find(fd);
     if (it != tcp_conns_.end()) {
+      removeEpoll(fd);
       close(fd);
       tcp_conns_.erase(it);
     }
@@ -1902,9 +2067,13 @@ private:
       destroyTcpConn(fd);
       return;
     }
-    if (conn.query_pending) return;
+    if (conn.query_pending) {
+      syncTcpConnEpoll(fd);
+      return;
+    }
     if (!conn.in.empty()) {
       dispatchTcpFrames(fd);
+      syncTcpConnEpoll(fd);
       return;
     }
     destroyTcpConn(fd);
@@ -1941,6 +2110,7 @@ private:
         TcpConn& conn = conn_it->second;
         conn.in.insert(conn.in.end(), io_buf_.begin(), io_buf_.begin() + n);
         dispatchTcpFrames(fd);
+        syncTcpConnEpoll(fd);
       }
     }
 
@@ -2057,73 +2227,6 @@ private:
   }
 
   void pollOnce() {
-    vector<pollfd>& fds = poll_fds_;
-    vector<PollRef>& refs = poll_refs_;
-    fds.clear();
-    refs.clear();
-    fds.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
-    refs.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
-
-    auto add = [&](int fd, short events, PollRef::Kind kind, int qid, int attempt_index = 0,
-                   int upstream_index = 0) {
-      pollfd entry{};
-      entry.fd = fd;
-      entry.events = events;
-      fds.push_back(entry);
-      PollRef ref;
-      ref.kind = kind;
-      ref.fd = fd;
-      ref.query_id = qid;
-      ref.attempt_index = attempt_index;
-      ref.upstream_index = upstream_index;
-      refs.push_back(ref);
-    };
-
-    for (const auto& entry : tcp_conns_) {
-      const TcpConn& conn = entry.second;
-      short events = 0;
-      if (!conn.query_pending && conn.out.empty()) events |= POLLIN;
-      if (!conn.out.empty()) events |= POLLOUT;
-      add(entry.first, events, PollRef::Kind::ClientTcp, 0);
-    }
-
-    for (const auto& entry : queries_) {
-      const Query& query = entry.second;
-      for (size_t i = 0; i < query.attempts.size(); ++i) {
-        const Attempt& attempt = query.attempts[i];
-        if (attempt.shared_udp || attempt.fd < 0) continue;
-        short events = 0;
-        switch (attempt.state) {
-          case Attempt::State::Udp:
-          case Attempt::State::TcpReading:
-            events = POLLIN;
-            break;
-          case Attempt::State::TcpConnecting:
-          case Attempt::State::TcpSending:
-            events = POLLOUT;
-            break;
-          default:
-            continue;
-        }
-        add(attempt.fd, events, PollRef::Kind::QueryFd, entry.first, static_cast<int>(i));
-      }
-    }
-
-    for (size_t i = 0; i < udp_sockets_.size(); ++i) {
-      if (udp_sockets_[i].fd >= 0 && !udp_sockets_[i].pending.empty()) {
-        add(udp_sockets_[i].fd, POLLIN, PollRef::Kind::UpstreamUdp, 0, 0, static_cast<int>(i));
-      }
-    }
-
-    if (tls_client_ && tls_client_->wakeFd() >= 0) {
-      add(tls_client_->wakeFd(), POLLIN, PollRef::Kind::TlsWake, 0);
-    }
-
-    add(udp_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
-    add(tcp_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
-    add(udp6_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
-    add(tcp6_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
-
     const Clock::time_point now = Clock::now();
     Clock::time_point next = now + std::chrono::seconds(60);
     if (next_rule_check_ < next) next = next_rule_check_;
@@ -2143,56 +2246,53 @@ private:
       const Clock::time_point soon = now + std::chrono::milliseconds(100);
       if (soon < next) next = soon;
     }
-    Clock::time_point min_deadline = Clock::time_point::max();
-    for (const auto& entry : queries_) {
-      for (const Attempt& attempt : entry.second.attempts) {
-        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed) {
-          if (attempt.deadline < min_deadline) min_deadline = attempt.deadline;
-          if (attempt.deadline < next) next = attempt.deadline;
-        }
-      }
-    }
-    for (const auto& entry : tcp_conns_) {
-      if (!entry.second.query_pending) {
-        if (entry.second.deadline < min_deadline) min_deadline = entry.second.deadline;
-        if (entry.second.deadline < next) next = entry.second.deadline;
-      }
-    }
-    next_timeout_check_ = min_deadline;
+    if (next_timeout_check_ < next) next = next_timeout_check_;
     int timeout_ms =
         static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count());
     if (timeout_ms < 0) timeout_ms = 0;
     if (timeout_ms > 60000) timeout_ms = 60000;
 
-    const int rc = poll(fds.data(), fds.size(), timeout_ms);
+    const size_t max_events = std::max<size_t>(64, epoll_refs_.size());
+    if (epoll_events_.size() < max_events) epoll_events_.resize(max_events);
+    const int rc = epoll_wait(epoll_fd_, epoll_events_.data(),
+                              static_cast<int>(epoll_events_.size()), timeout_ms);
     if (rc < 0) {
       if (errno == EINTR) return;
-      coreLog("poll failed: %s", std::strerror(errno));
+      coreLog("epoll_wait failed: %s", std::strerror(errno));
       g_stop = 1;
       return;
     }
     if (rc == 0) return;
 
-    for (size_t i = 0; i < refs.size(); ++i) {
-      const short revents = fds[i].revents;
+    for (int i = 0; i < rc; ++i) {
+      const int fd = epoll_events_[i].data.fd;
+      const uint32_t ev = epoll_events_[i].events;
+      const auto ref_it = epoll_refs_.find(fd);
+      if (ref_it == epoll_refs_.end()) continue;
+      const PollRef ref = ref_it->second;
+      short revents = 0;
+      if (ev & EPOLLIN) revents |= POLLIN;
+      if (ev & EPOLLOUT) revents |= POLLOUT;
+      if (ev & EPOLLERR) revents |= POLLERR;
+      if (ev & EPOLLHUP) revents |= POLLHUP;
       if (revents == 0) continue;
-      switch (refs[i].kind) {
+      switch (ref.kind) {
         case PollRef::Kind::ListenUdp:
-          if (revents & POLLIN) handleUdpListener(refs[i].fd);
+          if (revents & POLLIN) handleUdpListener(ref.fd);
           break;
         case PollRef::Kind::ListenTcp:
-          if (revents & POLLIN) handleTcpAccept(refs[i].fd);
+          if (revents & POLLIN) handleTcpAccept(ref.fd);
           break;
         case PollRef::Kind::ClientTcp:
-          handleTcpClientEvent(refs[i].fd, revents);
+          handleTcpClientEvent(ref.fd, revents);
           break;
         case PollRef::Kind::QueryFd:
-          handleUpstreamFdEvent(refs[i].query_id, static_cast<size_t>(refs[i].attempt_index),
-                                refs[i].fd, revents);
+          handleUpstreamFdEvent(ref.query_id, static_cast<size_t>(ref.attempt_index), ref.fd,
+                                revents);
           break;
         case PollRef::Kind::UpstreamUdp:
           if (revents & (POLLIN | POLLERR | POLLHUP)) {
-            handleSharedUdp(static_cast<size_t>(refs[i].upstream_index));
+            handleSharedUdp(static_cast<size_t>(ref.upstream_index));
           }
           break;
         case PollRef::Kind::TlsWake:
@@ -2224,8 +2324,6 @@ private:
   uint64_t next_attempt_serial_ = 0;
   std::unordered_set<string> refreshing_keys_;
   vector<uint8_t> io_buf_;
-  vector<pollfd> poll_fds_;
-  vector<PollRef> poll_refs_;
   std::unordered_map<int, Query> queries_;
   std::unordered_map<uint64_t, std::pair<int, size_t>> tls_attempts_;
   std::unordered_map<string, int> inflight_queries_;

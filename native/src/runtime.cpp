@@ -47,7 +47,8 @@ bool writeAll(int fd, const string& data) {
   return true;
 }
 
-bool writeFileAtomic(const string& path, const string& data, mode_t mode, uid_t uid, gid_t gid) {
+bool writeFileAtomic(const string& path, const string& data, mode_t mode, uid_t uid, gid_t gid,
+                     bool sync) {
   string tmpl = path + ".tmp.XXXXXX";
   vector<char> name(tmpl.begin(), tmpl.end());
   name.push_back('\0');
@@ -60,7 +61,7 @@ bool writeFileAtomic(const string& path, const string& data, mode_t mode, uid_t 
     ok = false;
   }
   if (ok && fchmod(fd, mode & 07777) != 0) ok = false;
-  if (ok && fsync(fd) != 0) ok = false;
+  if (ok && sync && fdatasync(fd) != 0) ok = false;
   if (close(fd) != 0) ok = false;
 
   if (!ok) {
@@ -88,7 +89,7 @@ void trimModuleLog(const string& path) {
 
   string tail;
   if (tailFile(path, 1000, tail)) {
-    writeFileAtomic(path, tail, 0644);
+    writeFileAtomic(path, tail, 0644, static_cast<uid_t>(-1), static_cast<gid_t>(-1), false);
   }
 }
 
