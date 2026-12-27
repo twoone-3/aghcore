@@ -5,6 +5,7 @@ window.AGH_LOCALES["en"] = {
     "status.checking": "Checking...",
     "status.running": "Running",
     "status.stopped": "Stopped",
+    "status.config_error": "Config error, check agh.json",
     "button.start": "Start Core",
     "button.stop": "Stop Core",
     "button.starting": "Starting...",

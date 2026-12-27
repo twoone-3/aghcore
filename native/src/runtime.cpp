@@ -41,6 +41,7 @@ bool writeAll(int fd, const string& data) {
       if (errno == EINTR) continue;
       return false;
     }
+    if (n == 0) return false;
     p += n;
     left -= static_cast<size_t>(n);
   }
@@ -209,10 +210,9 @@ int runCapture(const vector<string>& args, string& out, bool merge_stderr) {
 }
 
 bool tailFile(const string& path, int lines, string& out) {
+  if (lines <= 0) return false;
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
-
-  if (lines <= 0) return false;
   struct stat st{};
   if (fstat(fd, &st) != 0 || st.st_size <= 0) {
     close(fd);

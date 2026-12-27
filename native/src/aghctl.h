@@ -13,7 +13,8 @@ std::string configPath();
 bool loadConfig(Config& cfg, std::string& error);
 void setTimezone(const Config& cfg);
 
-int cmdStatus(const Config& cfg, bool json, bool brief);
+int cmdStatus(const Config& cfg, bool json, bool brief,
+              const std::string& config_error = {});
 int cmdStart(const Config& cfg);
 int cmdStop(const Config& cfg);
 int cmdToggle(const Config& cfg);

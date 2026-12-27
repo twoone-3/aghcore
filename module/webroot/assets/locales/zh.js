@@ -5,6 +5,7 @@ window.AGH_LOCALES["zh"] = {
     "status.checking": "检测中...",
     "status.running": "运行中",
     "status.stopped": "已停止",
+    "status.config_error": "配置错误，请检查 agh.json",
     "button.start": "启动核心",
     "button.stop": "停止核心",
     "button.starting": "正在启动...",

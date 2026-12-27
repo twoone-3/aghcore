@@ -97,22 +97,33 @@ int main(int argc, char** argv) {
         status_brief = true;
       }
     }
-    if (status_brief) {
-      agh::Config brief_cfg;
-      string error;
-      if (!agh::loadConfig(brief_cfg, error)) {
-        fprintf(stderr, "config error: %s\n", error.c_str());
-        return 1;
-      }
-      return agh::cmdStatus(brief_cfg, status_json, true);
-    }
   }
 
   agh::Config cfg;
   string config_error;
-  if (!agh::loadConfig(cfg, config_error)) {
-    fprintf(stderr, "config error: %s\n", config_error.c_str());
-    return 1;
+  const bool config_ok = agh::loadConfig(cfg, config_error);
+  if (!config_ok) {
+    bool allow_fallback = strcmp(command, "status") == 0 ||
+                          strcmp(command, "stop") == 0 ||
+                          strcmp(command, "logs") == 0 ||
+                          strcmp(command, "debug") == 0 ||
+                          strcmp(command, "history") == 0;
+    if (strcmp(command, "toggle") == 0 && agh::isCoreRunning()) allow_fallback = true;
+    if (strcmp(command, "config") == 0 && argc >= 3 &&
+        (strcmp(argv[2], "path") == 0 || strcmp(argv[2], "list") == 0 ||
+         strcmp(argv[2], "set") == 0)) {
+      allow_fallback = true;
+    }
+    if (strcmp(command, "iptables") == 0 && argc >= 3 && strcmp(argv[2], "disable") == 0) {
+      allow_fallback = true;
+    }
+    if (!allow_fallback) {
+      fprintf(stderr, "config error: %s\n", config_error.c_str());
+      return 1;
+    }
+    fprintf(stderr, "config error: %s (continuing without valid config)\n",
+            config_error.c_str());
+    cfg = agh::Config{};
   }
   agh::setTimezone(cfg);
 
@@ -121,7 +132,7 @@ int main(int argc, char** argv) {
   if (strcmp(command, "toggle") == 0) return agh::cmdToggle(cfg);
 
   if (strcmp(command, "status") == 0) {
-    return agh::cmdStatus(cfg, status_json, false);
+    return agh::cmdStatus(cfg, status_json, status_brief, config_error);
   }
 
   if (strcmp(command, "iptables") == 0) {

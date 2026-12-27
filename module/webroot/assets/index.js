@@ -49,6 +49,7 @@
     const $ = id => document.getElementById(id);
     const t = (key) => window.i18n?.t(key) || key;
     let currentStatus = "checking";
+    let configErrorActive = false;
     let actionBusy = false;
     let refreshBusy = false;
     let currentTab = "settings";
@@ -156,6 +157,7 @@
             enabled.title = t('aghcore.filter_enabled');
             enabled.onchange = () => {
                 item.enabled = enabled.checked;
+                configDirty = true;
             };
             enabledCell.appendChild(enabled);
 
@@ -326,6 +328,7 @@
             // aghctl missing or output broken: keep the UI in a safe state.
             if (!data || typeof data.running !== "boolean") {
                 window._loaded = false;
+                configErrorActive = false;
                 currentStatus = "stopped";
                 document.body.className = "stopped";
                 elements.statusText.textContent = t("status.stopped");
@@ -335,9 +338,13 @@
             }
 
             const isRunning = data.running;
+            const configError = typeof data.config_error === "string" && data.config_error;
+            configErrorActive = !!configError;
             currentStatus = isRunning ? "running" : "stopped";
             document.body.className = currentStatus;
-            elements.statusText.textContent = t(`status.${currentStatus}`);
+            elements.statusText.textContent = configError
+                ? t("status.config_error")
+                : t(`status.${currentStatus}`);
             if (isRunning) {
                 elements.pidBadge.textContent = "PID: " + data.pid;
                 elements.pidBadge.classList.remove("hidden");
@@ -345,7 +352,9 @@
                 elements.pidBadge.classList.add("hidden");
             }
 
-            if (!window._loaded || !configDirty) {
+            if (configError) {
+                window._loaded = false;
+            } else if (!window._loaded || !configDirty) {
                 const conf = data.config || {};
                 for (let k in elements.fields) {
                     const el = elements.fields[k];
@@ -362,6 +371,8 @@
                 window._loaded = true;
             }
 
+            const saveButton = $('btn-save');
+            if (saveButton) saveButton.disabled = actionBusy || !!configError || !window._loaded;
             updateAghcoreView(data);
             setToggleState(isRunning);
         } finally {
@@ -821,7 +832,9 @@
 
     document.addEventListener("languageChanged", () => {
         if (currentStatus === "running" || currentStatus === "stopped") {
-            elements.statusText.textContent = t(`status.${currentStatus}`);
+            elements.statusText.textContent = configErrorActive
+                ? t("status.config_error")
+                : t(`status.${currentStatus}`);
             if (!actionBusy) setToggleState(currentStatus === "running");
         }
 

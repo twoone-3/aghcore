@@ -66,7 +66,9 @@ inline constexpr int FILTER_INTERVAL_MAX = 2592000;
 // Shared runtime limits.
 inline constexpr size_t MAX_RULE_DOWNLOAD = 4 * 1024 * 1024;
 inline constexpr int FILTER_RETRY_SECONDS = 900;
+inline constexpr int FILTER_FETCH_TIMEOUT_SECONDS = 180;
 inline constexpr size_t MAX_QUERIES = 256;
+inline constexpr size_t MAX_QUERY_WAITERS = 128;
 inline constexpr size_t MAX_TCP_CONNS = 64;
 inline constexpr size_t MAX_CACHE_KEY_BYTES = 1024;
 inline constexpr size_t MAX_CACHE_RESPONSE_BYTES = 16 * 1024;

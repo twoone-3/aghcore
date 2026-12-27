@@ -258,9 +258,18 @@ bool validPlainUpstreamToken(const string& token) {
 }
 
 bool validHttpsUrl(const string& value) {
-  if (!startsWith(value, "https://") || value.size() <= 8) return false;
+  if (!startsWith(value, "https://")) return false;
+  const string rest = value.substr(8);
+  if (rest.empty()) return false;
   for (const unsigned char c : value) {
     if (c <= 0x20 || c >= 0x7F) return false;
+  }
+  const size_t slash = rest.find('/');
+  const string authority = slash == string::npos ? rest : rest.substr(0, slash);
+  if (!validAuthorityText(authority)) return false;
+  if (slash != string::npos) {
+    const string path = rest.substr(slash);
+    if (path.empty() || path[0] != '/') return false;
   }
   return true;
 }

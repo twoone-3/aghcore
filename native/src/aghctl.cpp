@@ -76,6 +76,29 @@ bool ensureParentDir(const string& path) {
   return mkdirP(path.substr(0, slash));
 }
 
+void prepareCorePaths(const Config& cfg, uid_t uid, gid_t gid) {
+  if (uid == 0) return;
+  const string dirs[] = {RUN_DIR, LOG_DIR, FILTERS_DIR};
+  for (const string& dir : dirs) {
+    if (chown(dir.c_str(), uid, gid) != 0) {
+      logMsg(cfg, "Warning: cannot chown " + dir + ": " + std::strerror(errno),
+             "警告：无法修改目录所有者 " + dir + "：" + std::strerror(errno));
+    }
+    chmod(dir.c_str(), 0755);
+  }
+  const string files[] = {
+      pathJoin(LOG_DIR, "query.log"),
+      pathJoin(LOG_DIR, "query.log.1"),
+      pathJoin(RUN_DIR, "aghcore-stats.json"),
+  };
+  for (const string& file : files) {
+    if (chown(file.c_str(), uid, gid) != 0 && errno != ENOENT) {
+      logMsg(cfg, "Warning: cannot chown " + file + ": " + std::strerror(errno),
+             "警告：无法修改文件所有者 " + file + "：" + std::strerror(errno));
+    }
+  }
+}
+
 mode_t fileMode(const string& path, mode_t fallback) {
   struct stat st{};
   if (stat(path.c_str(), &st) == 0) return st.st_mode & 07777;
@@ -316,6 +339,7 @@ int cmdStart(const Config& cfg) {
   if (!resolveIds(cfg, uid, gid, id_error)) {
     return startFailed(cfg, "😭 " + id_error, "😭 " + id_error);
   }
+  prepareCorePaths(cfg, uid, gid);
 
   const string binary = pathJoin(BIN_DIR, "aghcore");
   if (!isExecutable(binary)) {
@@ -464,7 +488,7 @@ int cmdToggle(const Config& cfg) {
 
 // ---------------------------------------------------------------- status / logs / config
 
-int cmdStatus(const Config& cfg, bool json, bool brief) {
+int cmdStatus(const Config& cfg, bool json, bool brief, const string& config_error) {
   const vector<int> pids = findCorePids();
   const bool running = !pids.empty();
   const bool dns_ready = running && isDnsReady(pids.front(), cfg.redir_port);
@@ -492,8 +516,12 @@ int cmdStatus(const Config& cfg, bool json, bool brief) {
     }
 
     if (!brief) {
-      out += ",\"iptables\":" + jsonBool(cfg.enable_iptables);
-      out += ",\"config\":" + configJson(cfg);
+      if (config_error.empty()) {
+        out += ",\"iptables\":" + jsonBool(cfg.enable_iptables);
+        out += ",\"config\":" + configJson(cfg);
+      } else {
+        out += ",\"config_error\":\"" + jsonEscape(config_error) + "\"";
+      }
     }
 
     out += "}\n";

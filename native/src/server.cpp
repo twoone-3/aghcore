@@ -348,25 +348,39 @@ private:
 
   bool filterUpdatesEnabled() const { return !filter_sources_.empty(); }
 
+  struct EpollEntry {
+    uint32_t generation = 0;
+    PollRef ref;
+  };
+
   int epoll_fd_ = -1;
-  std::unordered_map<int, PollRef> epoll_refs_;
+  uint32_t next_epoll_generation_ = 1;
+  std::unordered_map<int, EpollEntry> epoll_refs_;
   vector<epoll_event> epoll_events_;
 
   bool addEpoll(int fd, const PollRef& ref, uint32_t events) {
     if (epoll_fd_ < 0 || fd < 0) return false;
     epoll_event ev{};
     ev.events = events;
-    ev.data.fd = fd;
     auto it = epoll_refs_.find(fd);
     if (it != epoll_refs_.end()) {
+      const uint32_t generation = it->second.generation;
+      ev.data.u64 = (static_cast<uint64_t>(generation) << 32) |
+                    static_cast<uint32_t>(fd);
       if (epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) return false;
-      it->second = ref;
+      it->second.ref = ref;
       return true;
     }
+    uint32_t generation = next_epoll_generation_++;
+    if (generation == 0) generation = next_epoll_generation_++;
+    ev.data.u64 = (static_cast<uint64_t>(generation) << 32) |
+                  static_cast<uint32_t>(fd);
     if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev) != 0) {
-      if (errno != EEXIST || epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) return false;
+      if (errno != EEXIST || epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) {
+        return false;
+      }
     }
-    epoll_refs_[fd] = ref;
+    epoll_refs_[fd] = EpollEntry{generation, ref};
     return true;
   }
 
@@ -842,9 +856,12 @@ private:
     return true;
   }
 
-  void requestRuleReload(bool force) {
-    processRuleReload();
-    if (rule_loading_.load()) return;
+  void scheduleRuleReload(bool force) {
+    if (rule_loading_.load()) {
+      if (force) rule_pending_force_.store(true);
+      rule_pending_.store(true);
+      return;
+    }
     vector<RuleFileStamp> stamps;
     bool changed = false;
     computeRuleStamps(force, stamps, changed);
@@ -867,31 +884,51 @@ private:
     });
   }
 
+  void requestRuleReload(bool force) {
+    processRuleReload();
+    if (rule_loading_.load()) {
+      if (force) rule_pending_force_.store(true);
+      rule_pending_.store(true);
+      return;
+    }
+    scheduleRuleReload(force);
+  }
+
   void processRuleReload() {
     if (rule_loading_.load()) return;
     RuleLoadResult result;
+    bool had_result = false;
     {
       std::lock_guard<std::mutex> lock(rule_result_mu_);
-      if (!rule_result_.ready) return;
-      result.ready = true;
-      result.ok = rule_result_.ok;
-      result.rules = std::move(rule_result_.rules);
-      result.stamps = std::move(rule_result_.stamps);
-      result.error = std::move(rule_result_.error);
-      rule_result_.ready = false;
+      if (rule_result_.ready) {
+        result.ready = true;
+        result.ok = rule_result_.ok;
+        result.rules = std::move(rule_result_.rules);
+        result.stamps = std::move(rule_result_.stamps);
+        result.error = std::move(rule_result_.error);
+        rule_result_.ready = false;
+        had_result = true;
+      }
     }
-    if (!result.ok) {
-      coreLog("cannot load rules: %s (keeping previous rules)", result.error.c_str());
-      return;
+    if (had_result) {
+      if (!result.ok) {
+        coreLog("cannot load rules: %s (keeping previous rules)", result.error.c_str());
+      } else {
+        const size_t total = result.rules.size();
+        if (result.rules.skipped > 0) {
+          coreLog("loaded %zu rules (%zu unsupported/skipped)", total, result.rules.skipped);
+        } else {
+          coreLog("loaded %zu rules", total);
+        }
+        rules_ = std::move(result.rules);
+        rules_stamps_ = std::move(result.stamps);
+      }
     }
-    const size_t total = result.rules.size();
-    if (result.rules.skipped > 0) {
-      coreLog("loaded %zu rules (%zu unsupported/skipped)", total, result.rules.skipped);
-    } else {
-      coreLog("loaded %zu rules", total);
+    if (rule_pending_.load() && !rule_loading_.load()) {
+      const bool force = rule_pending_force_.exchange(false);
+      rule_pending_.store(false);
+      scheduleRuleReload(force);
     }
-    rules_ = std::move(result.rules);
-    rules_stamps_ = std::move(result.stamps);
   }
 
   void eraseInflight(int qid, const string& key) {
@@ -1587,18 +1624,9 @@ private:
     }
 
     const uint16_t rcode = readU16(response.data() + 2) & 0x000F;
-    if (rcode == 2 && query.parallel) {
-      bool other_active = false;
-      for (size_t i = 0; i < query.attempts.size(); ++i) {
-        if (i != attempt_index && query.attempts[i].state != Attempt::State::Failed) {
-          other_active = true;
-          break;
-        }
-      }
-      if (other_active) {
-        attemptFailed(qid, attempt_index, "SERVFAIL");
-        return;
-      }
+    if (rcode == 2) {
+      attemptFailed(qid, attempt_index, "SERVFAIL");
+      return;
     }
 
     query.last_upstream = selected.display;
@@ -1829,6 +1857,17 @@ private:
         log.duration_ms = 0;
         log.detail = stale ? "STALE" : "HIT";
         recordQuery(client_addr, parsed, QueryResult::Cached, log);
+        if (parsed.question_end > 12 && parsed.question_end <= request.size() &&
+            parsed.question_end <= cached.size()) {
+          size_t response_question_end = 12;
+          if (skipName(cached.data(), cached.size(), response_question_end)) {
+            response_question_end += 4;
+            if (response_question_end == parsed.question_end) {
+              std::memcpy(cached.data() + 12, request.data() + 12,
+                          parsed.question_end - 12);
+            }
+          }
+        }
         replyClient(from_tcp, tcp_fd, client_addr, parsed, std::move(cached));
         if (stale) startRefreshQuery(string(key_view), parsed, std::move(request));
         return;
@@ -1863,8 +1902,25 @@ private:
         if (from_tcp) {
           auto conn = tcp_conns_.find(tcp_fd);
           if (conn == tcp_conns_.end()) return;
+          if (existing->second.waiters.size() >= MAX_QUERY_WAITERS) {
+            QueryLogFields log;
+            log.status = "failed";
+            log.action = "FAILED";
+            log.detail = "BUSY";
+            recordQuery(client_addr, parsed, QueryResult::Failed, log);
+            replyClient(from_tcp, tcp_fd, client_addr, parsed, buildServfail(request, parsed));
+            return;
+          }
           conn->second.query_pending = true;
           setTcpDeadline(conn->second);
+        } else if (existing->second.waiters.size() >= MAX_QUERY_WAITERS) {
+          QueryLogFields log;
+          log.status = "failed";
+          log.action = "FAILED";
+          log.detail = "BUSY";
+          recordQuery(client_addr, parsed, QueryResult::Failed, log);
+          replyClient(from_tcp, tcp_fd, client_addr, parsed, buildServfail(request, parsed));
+          return;
         }
         QueryWaiter waiter;
         waiter.from_tcp = from_tcp;
@@ -2141,7 +2197,8 @@ private:
   void processFilterUpdates(const Clock::time_point& now) {
     if (!tls_client_) return;
     for (FilterState& state : filter_sources_) {
-      if (state.in_flight && now - state.in_flight_at >= std::chrono::seconds(90)) {
+      if (state.in_flight &&
+          now - state.in_flight_at >= std::chrono::seconds(FILTER_FETCH_TIMEOUT_SECONDS)) {
         state.in_flight = false;
         state.in_flight_at = {};
         if (filter_fetches_in_flight_ > 0) --filter_fetches_in_flight_;
@@ -2209,6 +2266,8 @@ private:
           ok = false;
         }
         if (ok && std::fflush(file) != 0) ok = false;
+        if (ok && fdatasync(fileno(file)) != 0) ok = false;
+        fchmod(fileno(file), 0644);
         if (std::fclose(file) != 0) ok = false;
       }
       if (!ok || std::rename(temp.c_str(), state->path.c_str()) != 0) {
@@ -2265,11 +2324,13 @@ private:
     if (rc == 0) return;
 
     for (int i = 0; i < rc; ++i) {
-      const int fd = epoll_events_[i].data.fd;
+      const uint64_t event_data = epoll_events_[i].data.u64;
+      const int fd = static_cast<int>(static_cast<uint32_t>(event_data & 0xFFFFFFFFu));
+      const uint32_t generation = static_cast<uint32_t>(event_data >> 32);
       const uint32_t ev = epoll_events_[i].events;
       const auto ref_it = epoll_refs_.find(fd);
-      if (ref_it == epoll_refs_.end()) continue;
-      const PollRef ref = ref_it->second;
+      if (ref_it == epoll_refs_.end() || ref_it->second.generation != generation) continue;
+      const PollRef ref = ref_it->second.ref;
       short revents = 0;
       if (ev & EPOLLIN) revents |= POLLIN;
       if (ev & EPOLLOUT) revents |= POLLOUT;
@@ -2354,6 +2415,8 @@ private:
   int filter_fetches_in_flight_ = 0;
   uint64_t next_fetch_token_ = 1;
   std::atomic<bool> rule_loading_{false};
+  std::atomic<bool> rule_pending_{false};
+  std::atomic<bool> rule_pending_force_{false};
   std::mutex rule_result_mu_;
   RuleLoadResult rule_result_;
   std::thread rule_thread_;
