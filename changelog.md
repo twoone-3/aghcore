@@ -1,31 +1,33 @@
 ## 更新内容
 
-- 优化查询日志写入：按时间/大小批量刷盘，时间戳按秒缓存，避免每次查询同步写入
-- 优化请求历史读取：从日志尾部倒序扫描，只解析当前页数据，并修复分页与总数统计
-- 修复规则下载 chunked 响应解析的 O(N²) 拷贝问题，改用增量状态机判断结束
-- 规则文件更新改为后台线程异步加载，不再阻塞 DNS 事件循环
-- 改进 TLS/DoT/DoH 后台任务：支持取消与停止中断、bootstrap 解析按域名去重并带失败缓存、连接池失败只丢弃当前连接、定期清理空闲连接
-- 支持 TLS completion 哈希索引，并为规则下载和连接增加取消检查
-- 缓存键纳入 EDNS DO/ECS、RD/AD/CD 等语义字段，增加缓存键、ECS 和响应大小限制，TTL 上限 3600 秒
-- UDP 上游复用共享 socket 并通过 ID 映射响应，随机 ID 改为批量读取 `/dev/urandom`
-- 修复 TCP 客户端流水线请求丢失及悬空引用问题
-- WebUI 轮询放宽到 30 秒，保存配置合并为单次原子 JSON patch，增加按命令超时、保存提示和局部历史行选中更新
-- 修复 `writeConfigValue` 读取失败覆盖配置、`history --type OTHER`、规则更新 in-flight 卡死等问题
-- IPv6 NAT 探测不再临时修改防火墙，关闭时完整清理 IPv4/IPv6 规则，处理 daemon inotify 溢出并补充 TCP 监听检测
-- 保存配置按钮明确提示需重启核心生效
+- 新增 `aghcore.query_log` 配置项和 WebUI 开关，可关闭查询历史日志写入
+- WebUI 配置字段和规则源列表在未编辑时自动刷新，修改更新源启用状态会正确标记未保存；配置损坏时显示错误并禁用保存
+- 配置损坏时 `stop`、`logs`、`debug`、`history`、`config path/list/set`、`iptables disable` 等控制命令仍可执行，`status --json` 返回 `config_error`
+- 修复非 root `run_user` 运行所需的运行目录、日志目录和规则目录权限
+- 修复顺序/负载均衡/轮询/并行模式下上游返回 SERVFAIL 不故障转移的问题
+- HTTPS 上游和过滤源 URL 配置校验完整检查主机、端口和路径
+- 过滤下载兜底超时统一为 180 秒，规则文件写盘增加 `fdatasync`
+- 单查询合并等待队列增加上限，超出返回 BUSY/SERVFAIL
+- 缓存命中时按客户端请求重写响应 Question 大小写，兼容 0x20 随机化
+- 修复 `writeAll()` 写入返回 0 的死循环、`tailFile()` fd 泄漏；`tailFile` 改为末尾按块读取
+- `coreLog` 合并为单次 write；`writeFileAtomic` 使用 `fdatasync`，日志裁剪/debug/PID 等非关键写入跳过同步
+- 新增设备端测试脚本安装到 `/data/adb/aghcore/tests/`，WebUI 日志页增加“运行冒烟测试”和“运行性能基准”按钮
+- `customize.sh` 安装按键等待改为单次阻塞，减少重复进程创建
+- 简化高复杂度改动：移除 ready 状态文件、epoll 增量注册、UDP 共享 socket、后台规则线程加载、glob 分桶索引和独立 fetch worker；保留 TLS 取消、上游解析去重、缓存键/边界、chunked 下载和稳定性修复
 
 ## What's Changed
 
-- Batch query-log flushing by time/size and cache timestamp strings per second
-- Read request history from the log tail, parse only the current page, and fix pagination and total counts
-- Fix O(N²) chunked rule-download parsing with an incremental chunk scanner
-- Load rule updates asynchronously in a background thread instead of blocking the DNS event loop
-- Improve TLS/DoT/DoH jobs with cancellation/stop interruption, per-host bootstrap deduplication and failure caching, per-connection pool failure handling, and periodic idle-connection cleanup
-- Add a TLS completion hash index and cancellation checks to rule downloads and connections
-- Normalize cache keys with EDNS DO/ECS and RD/AD/CD flags, add cache-key/ECS/response size limits, and cap TTLs at 3600 seconds
-- Reuse a shared UDP upstream socket with ID-based response dispatch, and batch `/dev/urandom` reads for random IDs
-- Fix dropped DNS-over-TCP pipelined requests and dangling connection references
-- Relax WebUI polling to 30 seconds, batch configuration saves into one atomic JSON patch, add per-command timeouts, save hints, and in-place history row selection
-- Fix `writeConfigValue` overwriting configuration on read failure, `history --type OTHER`, stuck rule-update in-flight state, and related issues
-- Stop `checkIpv6NatSupport` from modifying firewall rules, clean up all IPv4/IPv6 rules on stop, handle daemon inotify overflow, and check TCP listeners during startup
-- Clarify in the WebUI that saved configuration requires a core restart
+- Add the `aghcore.query_log` config option and WebUI toggle to disable query-history logging
+- Auto-refresh WebUI fields and filter sources while not editing; mark filter-source enabled changes dirty; show config errors and disable saving when `agh.json` is invalid
+- Keep control commands (`stop`, `logs`, `debug`, `history`, `config path/list/set`, `iptables disable`) usable with an invalid config, and return `config_error` from `status --json`
+- Fix permissions for non-root `run_user` runtime/log/filter directories
+- Fail over on upstream SERVFAIL in sequential, load-balance, round-robin and parallel modes
+- Fully validate HTTPS upstream and filter-source URLs (host, port and path)
+- Align filter-download timeout to 180 seconds and `fdatasync` downloaded rule files
+- Bound coalesced query waiters and return BUSY/SERVFAIL beyond the limit
+- Rewrite cached response Question casing for the requesting client to support 0x20 DNS randomization
+- Fix `writeAll()` infinite loop on zero-byte writes and `tailFile()` fd leak; read `tailFile` backwards in chunks
+- Merge `coreLog` to one write syscall; use `fdatasync` in `writeFileAtomic` and skip sync for non-critical log trim/debug/PID writes
+- Install device smoke/benchmark scripts to `/data/adb/aghcore/tests/` and add run buttons in the WebUI logs page
+- Make `customize.sh` key waiting a single blocking wait instead of repeated process polling
+- Simplify over-engineered changes: remove the ready-state file, epoll incremental registration, shared UDP socket, background rule-loader thread, glob bucket index and separate fetch worker; keep TLS cancellation, resolver deduplication, cache-key limits, chunked downloads and stability fixes
