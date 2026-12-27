@@ -10,11 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <functional>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
 
 using std::string;
@@ -56,13 +53,8 @@ void collectReverseLines(const string& path, size_t page_offset, size_t page_lim
                          bool unfiltered,
                          const std::function<bool(const json::Value&)>& accept,
                          vector<json::Value>& page_items, size_t& total) {
-  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return;
-  struct stat st{};
-  if (fstat(fd, &st) != 0 || st.st_size <= 0) {
-    close(fd);
-    return;
-  }
+  string text;
+  if (!readFile(path, text)) return;
   json::Reader reader;
   auto process_line = [&](string line) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -91,51 +83,16 @@ void collectReverseLines(const string& path, size_t page_offset, size_t page_lim
     }
   };
 
-  const size_t chunk_size = 8192;
-  off_t read_pos = st.st_size;
-  string carry;
-  while (read_pos > 0) {
-    const size_t want = static_cast<size_t>(
-        std::min<off_t>(static_cast<off_t>(chunk_size), read_pos));
-    read_pos -= static_cast<off_t>(want);
-    if (lseek(fd, read_pos, SEEK_SET) < 0) break;
-    string chunk(want, '\0');
-    size_t got = 0;
-    while (got < want) {
-      const ssize_t n = read(fd, chunk.data() + got, want - got);
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        break;
-      }
-      if (n == 0) break;
-      got += static_cast<size_t>(n);
-    }
-    if (got == 0) break;
-    chunk.resize(got);
-    string data;
-    data.reserve(chunk.size() + carry.size());
-    data += chunk;
-    data += carry;
-    carry.clear();
-
-    size_t end = data.size();
-    while (end > 0) {
-      while (end > 0 && data[end - 1] == '\n') --end;
-      if (end == 0) break;
-      const size_t newline = data.rfind('\n', end - 1);
-      if (newline == string::npos) {
-        if (read_pos > 0) {
-          carry.assign(data.data(), end);
-        } else {
-          process_line(data.substr(0, end));
-        }
-        break;
-      }
-      process_line(data.substr(newline + 1, end - newline - 1));
-      end = newline;
-    }
+  size_t end = text.size();
+  while (end > 0) {
+    while (end > 0 && text[end - 1] == '\n') --end;
+    if (end == 0) break;
+    const size_t newline = text.rfind('\n', end - 1);
+    const size_t begin = newline == string::npos ? 0 : newline + 1;
+    process_line(text.substr(begin, end - begin));
+    if (newline == string::npos) break;
+    end = newline;
   }
-  close(fd);
 }
 
 void printUsage() {

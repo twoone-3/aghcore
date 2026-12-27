@@ -16,7 +16,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -32,10 +31,8 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -141,7 +138,6 @@ struct Attempt {
   uint16_t upstream_id = 0;
   uint64_t serial = 0;
   bool tcp = false;
-  bool shared_udp = false;
   vector<uint8_t> tcp_send;
   size_t tcp_sent = 0;
   vector<uint8_t> tcp_read;
@@ -224,7 +220,6 @@ public:
   explicit Server(const Options& options)
       : options_(options), cache_(options.cache_entries), io_buf_(65536) {
     upstream_health_.resize(options_.upstreams.size());
-    udp_sockets_.resize(options_.upstreams.size());
     if (options_.filter_interval > 0 && !options_.filters_dir.empty()) {
       for (const FilterSource& source : options_.filters) {
         if (!source.enabled) continue;
@@ -246,8 +241,6 @@ public:
       coreLog("starting without rules; all queries will be forwarded");
     }
     if (!setupListeners()) return 1;
-    if (!setupEpoll()) return 1;
-    writeReadyFile();
     started_epoch_ = std::time(nullptr);
     openQueryLog();
     flushStats(true);
@@ -269,12 +262,6 @@ public:
         coreLog("cannot start TLS worker; TLS upstreams and rule updates will fail");
         tls_client_.reset();
       }
-      if (tls_client_ && tls_client_->wakeFd() >= 0) {
-        PollRef wake_ref;
-        wake_ref.kind = PollRef::Kind::TlsWake;
-        wake_ref.fd = tls_client_->wakeFd();
-        addEpoll(wake_ref.fd, wake_ref, EPOLLIN);
-      }
     }
     scheduleInitialFilterUpdate();
     coreLog("listening on %s and [::1]:%u (udp+tcp), upstreams: %s (%s), cache: %zu, "
@@ -285,15 +272,14 @@ public:
 
     while (!g_stop) {
       const Clock::time_point now = Clock::now();
-      if (g_reload && !rule_loading_.load()) {
+      if (g_reload) {
         g_reload = 0;
-        requestRuleReload(true);
+        reloadRules(true);
       }
       if (now >= next_rule_check_) {
-        requestRuleReload(false);
+        reloadRules(false);
         next_rule_check_ = now + std::chrono::seconds(30);
       }
-      processRuleReload();
       processFilterUpdates(now);
       if (tls_client_ && now >= next_tls_prune_) {
         tls_client_->pruneIdle();
@@ -301,10 +287,7 @@ public:
       }
       flushStats(false);
       flushQueryLog(false);
-      if (now >= next_timeout_check_) {
-        processTimeouts(now);
-        next_timeout_check_ = computeNextTimeout();
-      }
+      processTimeouts(now);
       pollOnce();
     }
 
@@ -318,18 +301,11 @@ private:
   enum class QueryResult { Blocked, Refused, Cached, Forwarded, Failed };
 
   struct PollRef {
-    enum class Kind { ListenUdp, ListenTcp, ClientTcp, QueryFd, UpstreamUdp, TlsWake };
+    enum class Kind { ListenUdp, ListenTcp, ClientTcp, QueryFd, TlsWake };
     Kind kind = Kind::ListenUdp;
     int fd = -1;
     int query_id = 0;
     int attempt_index = 0;
-    int upstream_index = 0;
-  };
-
-  struct SharedUdpSocket {
-    int fd = -1;
-    sockaddr_in target{};
-    std::unordered_map<uint16_t, std::pair<int, size_t>> pending;
   };
 
   struct RuleFileStamp {
@@ -338,122 +314,7 @@ private:
     bool valid = false;
   };
 
-  struct RuleLoadResult {
-    bool ready = false;
-    bool ok = false;
-    RuleSet rules;
-    vector<RuleFileStamp> stamps;
-    string error;
-  };
-
   bool filterUpdatesEnabled() const { return !filter_sources_.empty(); }
-
-  struct EpollEntry {
-    uint32_t generation = 0;
-    PollRef ref;
-  };
-
-  int epoll_fd_ = -1;
-  uint32_t next_epoll_generation_ = 1;
-  std::unordered_map<int, EpollEntry> epoll_refs_;
-  vector<epoll_event> epoll_events_;
-
-  bool addEpoll(int fd, const PollRef& ref, uint32_t events) {
-    if (epoll_fd_ < 0 || fd < 0) return false;
-    epoll_event ev{};
-    ev.events = events;
-    auto it = epoll_refs_.find(fd);
-    if (it != epoll_refs_.end()) {
-      const uint32_t generation = it->second.generation;
-      ev.data.u64 = (static_cast<uint64_t>(generation) << 32) |
-                    static_cast<uint32_t>(fd);
-      if (epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) return false;
-      it->second.ref = ref;
-      return true;
-    }
-    uint32_t generation = next_epoll_generation_++;
-    if (generation == 0) generation = next_epoll_generation_++;
-    ev.data.u64 = (static_cast<uint64_t>(generation) << 32) |
-                  static_cast<uint32_t>(fd);
-    if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev) != 0) {
-      if (errno != EEXIST || epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) {
-        return false;
-      }
-    }
-    epoll_refs_[fd] = EpollEntry{generation, ref};
-    return true;
-  }
-
-  void removeEpoll(int fd) {
-    if (epoll_fd_ < 0 || fd < 0) return;
-    if (epoll_refs_.erase(fd) > 0) {
-      epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
-    }
-  }
-
-  bool setupEpoll() {
-    epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
-    if (epoll_fd_ < 0) {
-      coreLog("epoll_create1 failed: %s", std::strerror(errno));
-      return false;
-    }
-    auto add_listener = [&](int fd, PollRef::Kind kind) {
-      PollRef ref;
-      ref.kind = kind;
-      ref.fd = fd;
-      if (!addEpoll(fd, ref, EPOLLIN)) {
-        coreLog("epoll add listener failed: %s", std::strerror(errno));
-        return false;
-      }
-      return true;
-    };
-    return add_listener(udp_fd_, PollRef::Kind::ListenUdp) &&
-           add_listener(tcp_fd_, PollRef::Kind::ListenTcp) &&
-           add_listener(udp6_fd_, PollRef::Kind::ListenUdp) &&
-           add_listener(tcp6_fd_, PollRef::Kind::ListenTcp);
-  }
-
-  void syncTcpConnEpoll(int fd) {
-    auto it = tcp_conns_.find(fd);
-    if (it == tcp_conns_.end()) {
-      removeEpoll(fd);
-      return;
-    }
-    uint32_t events = 0;
-    if (!it->second.query_pending && it->second.out.empty()) events |= EPOLLIN;
-    if (!it->second.out.empty()) events |= EPOLLOUT;
-    PollRef ref;
-    ref.kind = PollRef::Kind::ClientTcp;
-    ref.fd = fd;
-    addEpoll(fd, ref, events);
-  }
-
-  void updateAttemptEpoll(int qid, size_t attempt_index) {
-    auto it = queries_.find(qid);
-    if (it == queries_.end() || attempt_index >= it->second.attempts.size()) return;
-    const Attempt& attempt = it->second.attempts[attempt_index];
-    if (attempt.shared_udp || attempt.fd < 0) return;
-    uint32_t events = 0;
-    switch (attempt.state) {
-      case Attempt::State::Udp:
-      case Attempt::State::TcpReading:
-        events = EPOLLIN;
-        break;
-      case Attempt::State::TcpConnecting:
-      case Attempt::State::TcpSending:
-        events = EPOLLOUT;
-        break;
-      default:
-        removeEpoll(attempt.fd);
-        return;
-    }
-    PollRef ref;
-    ref.kind = PollRef::Kind::QueryFd;
-    ref.fd = attempt.fd;
-    ref.query_id = qid;
-    ref.attempt_index = static_cast<int>(attempt_index);
-    addEpoll(attempt.fd, ref, events);
-  }
 
   int createSocket(int type, int family = AF_INET) {
     const int fd = socket(family, type, 0);
@@ -507,26 +368,6 @@ private:
     return true;
   }
 
-  void writeReadyFile() {
-    mkdir(RUN_DIR, 0755);
-    const string data = std::to_string(getpid()) + " " +
-                        std::to_string(ntohs(options_.listen_addr.sin_port)) + "\n";
-    const int fd = open(READY_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return;
-    const char* ptr = data.data();
-    size_t left = data.size();
-    while (left > 0) {
-      const ssize_t n = write(fd, ptr, left);
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        break;
-      }
-      ptr += n;
-      left -= static_cast<size_t>(n);
-    }
-    close(fd);
-  }
-
   bool setupListeners() {
     return bindLoopback(AF_INET, SOCK_DGRAM, udp_fd_) &&
            bindLoopback(AF_INET, SOCK_STREAM, tcp_fd_) &&
@@ -539,18 +380,10 @@ private:
       tls_client_->stop();
       tls_client_.reset();
     }
-    if (rule_thread_.joinable()) rule_thread_.join();
     for (auto& entry : queries_) closeQueryAttempts(entry.second);
     queries_.clear();
     tls_attempts_.clear();
     inflight_queries_.clear();
-    for (SharedUdpSocket& sock : udp_sockets_) {
-      if (sock.fd >= 0) {
-        close(sock.fd);
-        sock.fd = -1;
-      }
-      sock.pending.clear();
-    }
     for (auto& entry : tcp_conns_) close(entry.first);
     tcp_conns_.clear();
     if (udp_fd_ >= 0) {
@@ -578,13 +411,6 @@ private:
       std::fclose(query_log_);
       query_log_ = nullptr;
     }
-    if (epoll_fd_ >= 0) {
-      close(epoll_fd_);
-      epoll_fd_ = -1;
-    }
-    epoll_refs_.clear();
-    epoll_events_.clear();
-    unlink(READY_PATH);
   }
 
   void openQueryLog() {
@@ -856,81 +682,6 @@ private:
     return true;
   }
 
-  void scheduleRuleReload(bool force) {
-    if (rule_loading_.load()) {
-      if (force) rule_pending_force_.store(true);
-      rule_pending_.store(true);
-      return;
-    }
-    vector<RuleFileStamp> stamps;
-    bool changed = false;
-    computeRuleStamps(force, stamps, changed);
-    if (!changed) return;
-    if (rule_thread_.joinable()) rule_thread_.join();
-    rule_loading_ = true;
-    rule_thread_ = std::thread([this, stamps = std::move(stamps)]() mutable {
-      RuleSet loaded;
-      string error;
-      const bool ok = loadRulesFiles(options_.rules_paths, loaded, error);
-      {
-        std::lock_guard<std::mutex> lock(rule_result_mu_);
-        rule_result_.ready = true;
-        rule_result_.ok = ok;
-        rule_result_.rules = std::move(loaded);
-        rule_result_.stamps = std::move(stamps);
-        rule_result_.error = std::move(error);
-      }
-      rule_loading_ = false;
-    });
-  }
-
-  void requestRuleReload(bool force) {
-    processRuleReload();
-    if (rule_loading_.load()) {
-      if (force) rule_pending_force_.store(true);
-      rule_pending_.store(true);
-      return;
-    }
-    scheduleRuleReload(force);
-  }
-
-  void processRuleReload() {
-    if (rule_loading_.load()) return;
-    RuleLoadResult result;
-    bool had_result = false;
-    {
-      std::lock_guard<std::mutex> lock(rule_result_mu_);
-      if (rule_result_.ready) {
-        result.ready = true;
-        result.ok = rule_result_.ok;
-        result.rules = std::move(rule_result_.rules);
-        result.stamps = std::move(rule_result_.stamps);
-        result.error = std::move(rule_result_.error);
-        rule_result_.ready = false;
-        had_result = true;
-      }
-    }
-    if (had_result) {
-      if (!result.ok) {
-        coreLog("cannot load rules: %s (keeping previous rules)", result.error.c_str());
-      } else {
-        const size_t total = result.rules.size();
-        if (result.rules.skipped > 0) {
-          coreLog("loaded %zu rules (%zu unsupported/skipped)", total, result.rules.skipped);
-        } else {
-          coreLog("loaded %zu rules", total);
-        }
-        rules_ = std::move(result.rules);
-        rules_stamps_ = std::move(result.stamps);
-      }
-    }
-    if (rule_pending_.load() && !rule_loading_.load()) {
-      const bool force = rule_pending_force_.exchange(false);
-      rule_pending_.store(false);
-      scheduleRuleReload(force);
-    }
-  }
-
   void eraseInflight(int qid, const string& key) {
     const auto it = inflight_queries_.find(key);
     if (it != inflight_queries_.end() && it->second == qid) inflight_queries_.erase(it);
@@ -1027,44 +778,12 @@ private:
     if (attempt.serial != 0) tls_attempts_.erase(attempt.serial);
   }
 
-  void noteTimeoutDeadline(Clock::time_point deadline) {
-    if (deadline < next_timeout_check_) next_timeout_check_ = deadline;
-  }
-
-  Clock::time_point computeNextTimeout() const {
-    Clock::time_point best = Clock::time_point::max();
-    for (const auto& entry : queries_) {
-      for (const Attempt& attempt : entry.second.attempts) {
-        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed &&
-            attempt.deadline < best) {
-          best = attempt.deadline;
-        }
-      }
-    }
-    for (const auto& entry : tcp_conns_) {
-      if (!entry.second.query_pending && entry.second.deadline < best) {
-        best = entry.second.deadline;
-      }
-    }
-    return best;
-  }
-
   void setTcpDeadline(TcpConn& conn) {
     conn.deadline = Clock::now() + std::chrono::seconds(TCP_IDLE_SECONDS);
-    noteTimeoutDeadline(conn.deadline);
   }
 
   void releaseAttemptSocket(Attempt& attempt) {
-    if (attempt.shared_udp) {
-      if (attempt.upstream_index < udp_sockets_.size()) {
-        udp_sockets_[attempt.upstream_index].pending.erase(attempt.upstream_id);
-      }
-      attempt.shared_udp = false;
-      attempt.fd = -1;
-      return;
-    }
     if (attempt.fd >= 0) {
-      removeEpoll(attempt.fd);
       close(attempt.fd);
       attempt.fd = -1;
     }
@@ -1168,46 +887,7 @@ private:
       return false;
     }
     attempt.state = Attempt::State::TcpReading;
-    updateAttemptEpoll(qid, attempt_index);
     return true;
-  }
-
-  int sharedUdpSocket(size_t upstream_index, const sockaddr_in& target, string& error) {
-    if (upstream_index >= udp_sockets_.size()) {
-      udp_sockets_.resize(options_.upstreams.size());
-    }
-    SharedUdpSocket& sock = udp_sockets_[upstream_index];
-    if (sock.fd >= 0) return sock.fd;
-    const int fd = createSocket(SOCK_DGRAM);
-    if (fd < 0) {
-      error = "socket failed";
-      return -1;
-    }
-    if (!setNonblocking(fd)) {
-      close(fd);
-      error = "set_nonblocking failed";
-      return -1;
-    }
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&target), sizeof target) != 0) {
-      close(fd);
-      error = "UDP connect failed";
-      return -1;
-    }
-    sock.fd = fd;
-    sock.target = target;
-    PollRef ref;
-    ref.kind = PollRef::Kind::UpstreamUdp;
-    ref.fd = fd;
-    ref.upstream_index = static_cast<int>(upstream_index);
-    addEpoll(fd, ref, EPOLLIN);
-    return fd;
-  }
-
-  uint16_t nextSharedUdpId(size_t upstream_index) {
-    auto& pending = udp_sockets_[upstream_index].pending;
-    uint16_t id = randomU16();
-    for (int tries = 0; tries < 65536 && pending.find(id) != pending.end(); ++tries) ++id;
-    return id;
   }
 
   bool beginAttempt(int qid, size_t attempt_index, string& error) {
@@ -1226,7 +906,6 @@ private:
     removeTlsAttempt(attempt);
     attempt.serial = ++next_attempt_serial_;
     attempt.fd = -1;
-    attempt.shared_udp = false;
     attempt.tcp_send.clear();
     attempt.tcp_sent = 0;
     attempt.tcp_read.clear();
@@ -1237,15 +916,10 @@ private:
     markAttemptActive(attempt);
 
     auto fail = [&](const string& message) {
-      if (attempt.fd >= 0 && !attempt.shared_udp) {
-        removeEpoll(attempt.fd);
+      if (attempt.fd >= 0) {
         close(attempt.fd);
+        attempt.fd = -1;
       }
-      if (attempt.shared_udp && attempt.upstream_index < udp_sockets_.size()) {
-        udp_sockets_[attempt.upstream_index].pending.erase(attempt.upstream_id);
-      }
-      attempt.fd = -1;
-      attempt.shared_udp = false;
       markAttemptInactive(attempt);
       attempt.state = Attempt::State::None;
       attempt.tcp_send.clear();
@@ -1264,7 +938,6 @@ private:
       // The worker enforces timeout_ms; leave a small margin so the main
       // loop does not discard a job that is just finishing.
       attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms * 2 + 1000);
-      noteTimeoutDeadline(attempt.deadline);
       attempt.tls_cancel = std::make_shared<std::atomic<bool>>(false);
       tls_attempts_[attempt.serial] = {qid, attempt_index};
       tls_client_->submit(qid, attempt.serial, attempt.upstream_index, std::move(request),
@@ -1276,67 +949,52 @@ private:
     const bool tcp = attempt.tcp || selected.kind == Upstream::Kind::Tcp;
     attempt.tcp = tcp;
 
-    if (!tcp && selected.kind == Upstream::Kind::Udp) {
-      string sock_error;
-      const int fd = sharedUdpSocket(attempt.upstream_index, upstream, sock_error);
-      if (fd < 0) return fail(sock_error);
-      const uint16_t id = nextSharedUdpId(attempt.upstream_index);
-      vector<uint8_t> outgoing = query.request;
-      if (outgoing.size() < 2) return fail("invalid query");
-      writeU16(outgoing, 0, id);
-      const ssize_t sent = send(fd, outgoing.data(), outgoing.size(), MSG_NOSIGNAL);
-      if (sent != static_cast<ssize_t>(outgoing.size())) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-          return fail("UDP send busy");
-        }
-        return fail("UDP send failed");
-      }
-      attempt.upstream_id = id;
-      attempt.fd = fd;
-      attempt.shared_udp = true;
-      attempt.state = Attempt::State::Udp;
-      attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
-      noteTimeoutDeadline(attempt.deadline);
-      udp_sockets_[attempt.upstream_index].pending[id] = {qid, attempt_index};
-      return true;
-    }
-
-    if (!tcp) return fail("unsupported upstream");
-
-    const int fd = createSocket(SOCK_STREAM);
+    const int fd = createSocket(tcp ? SOCK_STREAM : SOCK_DGRAM);
     if (fd < 0) return fail("socket failed");
     attempt.fd = fd;
     attempt.upstream_id = randomU16();
 
-    if (query.request.size() < 2 || query.request.size() > 65535) {
-      return fail("invalid TCP query size");
-    }
-    attempt.tcp_send.resize(2 + query.request.size());
-    writeU16(attempt.tcp_send, 0, static_cast<uint16_t>(query.request.size()));
-    std::memcpy(attempt.tcp_send.data() + 2, query.request.data(), query.request.size());
-    writeU16(attempt.tcp_send, 2, attempt.upstream_id);
-    if (!setNonblocking(fd)) return fail("set_nonblocking failed");
-
-    const int rc = connect(fd, reinterpret_cast<const sockaddr*>(&upstream), sizeof upstream);
-    if (rc == 0) {
-      attempt.state = Attempt::State::TcpSending;
-      attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
-      noteTimeoutDeadline(attempt.deadline);
-      updateAttemptEpoll(qid, attempt_index);
-      string send_error;
-      if (!sendAttemptTcp(qid, attempt_index, send_error)) {
-        return fail(send_error);
+    if (tcp) {
+      if (query.request.size() < 2 || query.request.size() > 65535) {
+        return fail("invalid TCP query size");
       }
-      return true;
+      attempt.tcp_send.resize(2 + query.request.size());
+      writeU16(attempt.tcp_send, 0, static_cast<uint16_t>(query.request.size()));
+      std::memcpy(attempt.tcp_send.data() + 2, query.request.data(), query.request.size());
+      writeU16(attempt.tcp_send, 2, attempt.upstream_id);
+      if (!setNonblocking(fd)) return fail("set_nonblocking failed");
+
+      const int rc = connect(fd, reinterpret_cast<const sockaddr*>(&upstream), sizeof upstream);
+      if (rc == 0) {
+        attempt.state = Attempt::State::TcpSending;
+        attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+              string send_error;
+        if (!sendAttemptTcp(qid, attempt_index, send_error)) {
+          return fail(send_error);
+        }
+        return true;
+      }
+      if (errno == EINPROGRESS) {
+        attempt.state = Attempt::State::TcpConnecting;
+        attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+              return true;
+      }
+      return fail("TCP connect failed");
     }
-    if (errno == EINPROGRESS) {
-      attempt.state = Attempt::State::TcpConnecting;
-      attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
-      noteTimeoutDeadline(attempt.deadline);
-      updateAttemptEpoll(qid, attempt_index);
-      return true;
+
+    if (connect(fd, reinterpret_cast<const sockaddr*>(&upstream), sizeof upstream) != 0) {
+      return fail("UDP connect failed");
     }
-    return fail("TCP connect failed");
+    vector<uint8_t> outgoing = query.request;
+    writeU16(outgoing, 0, attempt.upstream_id);
+    const ssize_t sent = send(fd, outgoing.data(), outgoing.size(), MSG_NOSIGNAL);
+    if (sent != static_cast<ssize_t>(outgoing.size())) {
+      return fail("UDP send failed");
+    }
+    if (!setNonblocking(fd)) return fail("set_nonblocking failed");
+    attempt.state = Attempt::State::Udp;
+    attempt.deadline = Clock::now() + std::chrono::milliseconds(options_.timeout_ms);
+    return true;
   }
 
   void launchNextSequential(int qid) {
@@ -1447,43 +1105,6 @@ private:
     }
   }
 
-  void handleSharedUdp(size_t upstream_index) {
-    if (upstream_index >= udp_sockets_.size()) return;
-    SharedUdpSocket& sock = udp_sockets_[upstream_index];
-    if (sock.fd < 0) return;
-    while (true) {
-      const ssize_t n = recv(sock.fd, io_buf_.data(), io_buf_.size(), 0);
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-        if (options_.verbose) {
-          coreLog("shared UDP upstream recv failed: %s", std::strerror(errno));
-        }
-        break;
-      }
-      if (n < 2) continue;
-      const uint16_t id = readU16(io_buf_.data());
-      const auto it = sock.pending.find(id);
-      if (it == sock.pending.end()) continue;
-      const int qid = it->second.first;
-      const size_t attempt_index = it->second.second;
-      auto query_it = queries_.find(qid);
-      if (query_it == queries_.end() ||
-          attempt_index >= query_it->second.attempts.size()) {
-        sock.pending.erase(it);
-        continue;
-      }
-      const Attempt& attempt = query_it->second.attempts[attempt_index];
-      if (attempt.state != Attempt::State::Udp || !attempt.shared_udp ||
-          attempt.upstream_id != id) {
-        sock.pending.erase(it);
-        continue;
-      }
-      vector<uint8_t> response(io_buf_.begin(), io_buf_.begin() + n);
-      handleUpstreamResponse(qid, attempt_index, std::move(response));
-    }
-  }
-
   void handleUpstreamFdEvent(int qid, size_t attempt_index, int fd, short revents) {
     auto it = queries_.find(qid);
     if (it == queries_.end()) return;
@@ -1529,8 +1150,7 @@ private:
         return;
       }
       current->second.attempts[attempt_index].state = Attempt::State::TcpSending;
-      updateAttemptEpoll(qid, attempt_index);
-      string send_error;
+        string send_error;
       if (!sendAttemptTcp(qid, attempt_index, send_error)) {
         attemptFailed(qid, attempt_index, send_error);
       }
@@ -1737,7 +1357,6 @@ private:
       writeU16(conn.out, 0, static_cast<uint16_t>(response.size()));
       conn.out.insert(conn.out.end(), response.begin(), response.end());
       setTcpDeadline(conn);
-      syncTcpConnEpoll(tcp_fd);
       return;
     }
 
@@ -2033,7 +1652,6 @@ private:
       conn.peer = from;
       setTcpDeadline(conn);
       tcp_conns_.emplace(fd, std::move(conn));
-      syncTcpConnEpoll(fd);
     }
   }
 
@@ -2058,7 +1676,6 @@ private:
             if (conn != tcp_conns_.end()) {
               conn->second.query_pending = true;
               setTcpDeadline(conn->second);
-              syncTcpConnEpoll(query.client_tcp_fd);
             }
           }
           promoted = true;
@@ -2081,7 +1698,6 @@ private:
     }
     auto it = tcp_conns_.find(fd);
     if (it != tcp_conns_.end()) {
-      removeEpoll(fd);
       close(fd);
       tcp_conns_.erase(it);
     }
@@ -2124,12 +1740,10 @@ private:
       return;
     }
     if (conn.query_pending) {
-      syncTcpConnEpoll(fd);
       return;
     }
     if (!conn.in.empty()) {
       dispatchTcpFrames(fd);
-      syncTcpConnEpoll(fd);
       return;
     }
     destroyTcpConn(fd);
@@ -2166,8 +1780,7 @@ private:
         TcpConn& conn = conn_it->second;
         conn.in.insert(conn.in.end(), io_buf_.begin(), io_buf_.begin() + n);
         dispatchTcpFrames(fd);
-        syncTcpConnEpoll(fd);
-      }
+        }
     }
 
     if (revents & POLLOUT) flushTcp(fd);
@@ -2282,10 +1895,69 @@ private:
       state->next_update = Clock::now() + std::chrono::seconds(state->interval);
       reload_needed = true;
     }
-    if (reload_needed) requestRuleReload(false);
+    if (reload_needed) reloadRules(false);
   }
 
   void pollOnce() {
+    vector<pollfd>& fds = poll_fds_;
+    vector<PollRef>& refs = poll_refs_;
+    fds.clear();
+    refs.clear();
+    fds.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
+    refs.reserve(4 + tcp_conns_.size() + queries_.size() * 2);
+
+    auto add = [&](int fd, short events, PollRef::Kind kind, int qid, int attempt_index = 0) {
+      pollfd entry{};
+      entry.fd = fd;
+      entry.events = events;
+      fds.push_back(entry);
+      PollRef ref;
+      ref.kind = kind;
+      ref.fd = fd;
+      ref.query_id = qid;
+      ref.attempt_index = attempt_index;
+      refs.push_back(ref);
+    };
+
+    for (const auto& entry : tcp_conns_) {
+      const TcpConn& conn = entry.second;
+      short events = 0;
+      if (!conn.query_pending && conn.out.empty()) events |= POLLIN;
+      if (!conn.out.empty()) events |= POLLOUT;
+      add(entry.first, events, PollRef::Kind::ClientTcp, 0);
+    }
+
+    for (const auto& entry : queries_) {
+      const Query& query = entry.second;
+      for (size_t i = 0; i < query.attempts.size(); ++i) {
+        const Attempt& attempt = query.attempts[i];
+        if (attempt.fd < 0) continue;
+        short events = 0;
+        switch (attempt.state) {
+          case Attempt::State::Udp:
+          case Attempt::State::TcpReading:
+            events = POLLIN;
+            break;
+          case Attempt::State::TcpConnecting:
+          case Attempt::State::TcpSending:
+            events = POLLOUT;
+            break;
+          default:
+            continue;
+        }
+        add(attempt.fd, events, PollRef::Kind::QueryFd, entry.first, static_cast<int>(i));
+      }
+    }
+
+    if (tls_client_ && tls_client_->wakeFd() >= 0) {
+      add(tls_client_->wakeFd(), POLLIN, PollRef::Kind::TlsWake, 0);
+    }
+
+    add(udp_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
+    add(tcp_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
+    add(udp6_fd_, POLLIN, PollRef::Kind::ListenUdp, 0);
+    add(tcp6_fd_, POLLIN, PollRef::Kind::ListenTcp, 0);
+
     const Clock::time_point now = Clock::now();
     Clock::time_point next = now + std::chrono::seconds(60);
     if (next_rule_check_ < next) next = next_rule_check_;
@@ -2301,60 +1973,49 @@ private:
         query_log_flush_at_ < next) {
       next = query_log_flush_at_;
     }
-    if (rule_loading_.load()) {
-      const Clock::time_point soon = now + std::chrono::milliseconds(100);
-      if (soon < next) next = soon;
+    for (const auto& entry : queries_) {
+      for (const Attempt& attempt : entry.second.attempts) {
+        if (attempt.state != Attempt::State::None && attempt.state != Attempt::State::Failed &&
+            attempt.deadline < next) {
+          next = attempt.deadline;
+        }
+      }
     }
-    if (next_timeout_check_ < next) next = next_timeout_check_;
+    for (const auto& entry : tcp_conns_) {
+      if (!entry.second.query_pending && entry.second.deadline < next) {
+        next = entry.second.deadline;
+      }
+    }
     int timeout_ms =
         static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count());
     if (timeout_ms < 0) timeout_ms = 0;
     if (timeout_ms > 60000) timeout_ms = 60000;
 
-    const size_t max_events = std::max<size_t>(64, epoll_refs_.size());
-    if (epoll_events_.size() < max_events) epoll_events_.resize(max_events);
-    const int rc = epoll_wait(epoll_fd_, epoll_events_.data(),
-                              static_cast<int>(epoll_events_.size()), timeout_ms);
+    const int rc = poll(fds.data(), fds.size(), timeout_ms);
     if (rc < 0) {
       if (errno == EINTR) return;
-      coreLog("epoll_wait failed: %s", std::strerror(errno));
+      coreLog("poll failed: %s", std::strerror(errno));
       g_stop = 1;
       return;
     }
     if (rc == 0) return;
 
-    for (int i = 0; i < rc; ++i) {
-      const uint64_t event_data = epoll_events_[i].data.u64;
-      const int fd = static_cast<int>(static_cast<uint32_t>(event_data & 0xFFFFFFFFu));
-      const uint32_t generation = static_cast<uint32_t>(event_data >> 32);
-      const uint32_t ev = epoll_events_[i].events;
-      const auto ref_it = epoll_refs_.find(fd);
-      if (ref_it == epoll_refs_.end() || ref_it->second.generation != generation) continue;
-      const PollRef ref = ref_it->second.ref;
-      short revents = 0;
-      if (ev & EPOLLIN) revents |= POLLIN;
-      if (ev & EPOLLOUT) revents |= POLLOUT;
-      if (ev & EPOLLERR) revents |= POLLERR;
-      if (ev & EPOLLHUP) revents |= POLLHUP;
+    for (size_t i = 0; i < refs.size(); ++i) {
+      const short revents = fds[i].revents;
       if (revents == 0) continue;
-      switch (ref.kind) {
+      switch (refs[i].kind) {
         case PollRef::Kind::ListenUdp:
-          if (revents & POLLIN) handleUdpListener(ref.fd);
+          if (revents & POLLIN) handleUdpListener(refs[i].fd);
           break;
         case PollRef::Kind::ListenTcp:
-          if (revents & POLLIN) handleTcpAccept(ref.fd);
+          if (revents & POLLIN) handleTcpAccept(refs[i].fd);
           break;
         case PollRef::Kind::ClientTcp:
-          handleTcpClientEvent(ref.fd, revents);
+          handleTcpClientEvent(refs[i].fd, revents);
           break;
         case PollRef::Kind::QueryFd:
-          handleUpstreamFdEvent(ref.query_id, static_cast<size_t>(ref.attempt_index), ref.fd,
-                                revents);
-          break;
-        case PollRef::Kind::UpstreamUdp:
-          if (revents & (POLLIN | POLLERR | POLLHUP)) {
-            handleSharedUdp(static_cast<size_t>(ref.upstream_index));
-          }
+          handleUpstreamFdEvent(refs[i].query_id, static_cast<size_t>(refs[i].attempt_index),
+                                refs[i].fd, revents);
           break;
         case PollRef::Kind::TlsWake:
           if (revents & POLLIN) {
@@ -2381,10 +2042,11 @@ private:
   int next_query_id_ = 1;
   size_t round_robin_ = 0;
   vector<UpstreamHealth> upstream_health_;
-  vector<SharedUdpSocket> udp_sockets_;
   uint64_t next_attempt_serial_ = 0;
   std::unordered_set<string> refreshing_keys_;
   vector<uint8_t> io_buf_;
+  vector<pollfd> poll_fds_;
+  vector<PollRef> poll_refs_;
   std::unordered_map<int, Query> queries_;
   std::unordered_map<uint64_t, std::pair<int, size_t>> tls_attempts_;
   std::unordered_map<string, int> inflight_queries_;
@@ -2392,7 +2054,6 @@ private:
   vector<RuleFileStamp> rules_stamps_;
   Clock::time_point next_rule_check_{};
   Clock::time_point next_tls_prune_{};
-  Clock::time_point next_timeout_check_{};
   FILE* query_log_ = nullptr;
   size_t query_log_bytes_ = 0;
   size_t query_log_pending_bytes_ = 0;
@@ -2414,12 +2075,6 @@ private:
   vector<FilterState> filter_sources_;
   int filter_fetches_in_flight_ = 0;
   uint64_t next_fetch_token_ = 1;
-  std::atomic<bool> rule_loading_{false};
-  std::atomic<bool> rule_pending_{false};
-  std::atomic<bool> rule_pending_force_{false};
-  std::mutex rule_result_mu_;
-  RuleLoadResult rule_result_;
-  std::thread rule_thread_;
 };
 
 } // namespace

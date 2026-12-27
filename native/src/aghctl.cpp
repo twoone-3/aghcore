@@ -247,19 +247,53 @@ bool waitForAghPid(int pid, int limit) {
   return isAghPid(pid);
 }
 
-bool isDnsReady(int pid, int port) {
-  string text;
-  if (!readFile(READY_PATH, text)) return false;
-  const vector<string> fields = splitWs(text);
-  return fields.size() >= 2 && fields[0] == std::to_string(pid) &&
-         fields[1] == std::to_string(port);
+bool isDnsListening(int port) {
+  char suffix[16];
+  std::snprintf(suffix, sizeof suffix, ":%04X", port);
+  const size_t suffix_len = std::strlen(suffix);
+
+  struct SocketTable {
+    const char* path;
+    bool tcp;
+  };
+  const SocketTable tables[] = {
+      {"/proc/net/udp", false},
+      {"/proc/net/udp6", false},
+      {"/proc/net/tcp", true},
+      {"/proc/net/tcp6", true},
+  };
+  for (const SocketTable& table : tables) {
+    string text;
+    if (!readFile(table.path, text)) continue;
+    size_t pos = 0;
+    bool header = true;
+    while (pos < text.size()) {
+      const size_t end = text.find('\n', pos);
+      string line = (end == string::npos) ? text.substr(pos) : text.substr(pos, end - pos);
+      pos = (end == string::npos) ? text.size() : end + 1;
+      if (header) {
+        header = false;
+        continue;
+      }
+      const vector<string> fields = splitWs(line);
+      if (fields.size() < 4) continue;
+      const string& address = fields[1];
+      if (address.size() < suffix_len ||
+          address.compare(address.size() - suffix_len, suffix_len, suffix) != 0) {
+        continue;
+      }
+      if (table.tcp && fields[3] != "0A") continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 // 0 = ready, 1 = process died, 2 = timeout.
 int waitForDnsReady(int pid, int port, int timeout) {
   for (int waited = 0; waited < timeout; ++waited) {
     if (!isAghPid(pid)) return 1;
-    if (isDnsReady(pid, port)) return 0;
+    if (isDnsListening(port)) return 0;
     sleep(1);
   }
   return 2;
@@ -317,7 +351,6 @@ int cmdStart(const Config& cfg) {
     return 0;
   }
   unlink(CORE_PID_PATH);
-  unlink(READY_PATH);
 
   setenv("SSL_CERT_DIR", "/system/etc/security/cacerts/", 1);
   setenv("TZ", cfg.timezone.c_str(), 1);
@@ -476,7 +509,6 @@ int cmdStop(const Config& cfg) {
   }
 
   unlink(CORE_PID_PATH);
-  unlink(READY_PATH);
   updateDescription(cfg, "🔴 Stopped", "🔴 已停止");
   return 0;
 }
@@ -491,7 +523,7 @@ int cmdToggle(const Config& cfg) {
 int cmdStatus(const Config& cfg, bool json, bool brief, const string& config_error) {
   const vector<int> pids = findCorePids();
   const bool running = !pids.empty();
-  const bool dns_ready = running && isDnsReady(pids.front(), cfg.redir_port);
+  const bool dns_ready = running && isDnsListening(cfg.redir_port);
   const string pid_json = running ? to_string(pids.front()) : "null";
 
   if (json) {

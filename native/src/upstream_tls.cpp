@@ -848,13 +848,11 @@ struct TlsUpstreamClient::Impl {
         break;
       }
     }
-    const int dns_worker_count =
-        has_tls_upstream ? std::max(1, TLS_WORKERS - 1) : 0;
-    workers_.reserve(static_cast<size_t>(dns_worker_count));
-    for (int i = 0; i < dns_worker_count; ++i) {
+    const int worker_count = has_tls_upstream ? TLS_WORKERS : 1;
+    workers_.reserve(static_cast<size_t>(worker_count));
+    for (int i = 0; i < worker_count; ++i) {
       workers_.emplace_back([this]() { workerLoop(); });
     }
-    fetch_worker_ = std::thread([this]() { fetchWorkerLoop(); });
     return true;
   }
 
@@ -865,15 +863,12 @@ struct TlsUpstreamClient::Impl {
       {
         lock_guard<mutex> lock(job_mu_);
         jobs_.clear();
-        fetch_jobs_.clear();
       }
       job_cv_.notify_all();
-      fetch_cv_.notify_all();
       for (std::thread& worker : workers_) {
         if (worker.joinable()) worker.join();
       }
       workers_.clear();
-      if (fetch_worker_.joinable()) fetch_worker_.join();
       started_ = false;
     }
     {
@@ -894,7 +889,6 @@ struct TlsUpstreamClient::Impl {
     }
     job_mu_.lock();
     jobs_.clear();
-    fetch_jobs_.clear();
     job_mu_.unlock();
     completion_mu_.lock();
     completions_.clear();
@@ -943,9 +937,9 @@ struct TlsUpstreamClient::Impl {
     {
       lock_guard<mutex> lock(job_mu_);
       if (stopping_) return false;
-      fetch_jobs_.push_back(move(job));
+      jobs_.push_back(move(job));
     }
-    fetch_cv_.notify_one();
+    job_cv_.notify_one();
     return true;
   }
 
@@ -992,20 +986,6 @@ struct TlsUpstreamClient::Impl {
       if (job.kind == Job::Kind::Dns && Clock::now() >= job.deadline) {
         finishJob(job, {}, "timeout");
         continue;
-      }
-      runJob(move(job));
-    }
-  }
-
-  void fetchWorkerLoop() {
-    while (true) {
-      Job job;
-      {
-        std::unique_lock<mutex> lock(job_mu_);
-        fetch_cv_.wait(lock, [this]() { return stopping_ || !fetch_jobs_.empty(); });
-        if (stopping_) return;
-        job = move(fetch_jobs_.front());
-        fetch_jobs_.pop_front();
       }
       runJob(move(job));
     }
@@ -1826,13 +1806,10 @@ struct TlsUpstreamClient::Impl {
 
   mutex job_mu_;
   std::condition_variable job_cv_;
-  std::condition_variable fetch_cv_;
   std::deque<Job> jobs_;
-  std::deque<Job> fetch_jobs_;
   atomic<bool> stopping_{false};
   bool started_ = false;
   vector<std::thread> workers_;
-  std::thread fetch_worker_;
 
   mutex completion_mu_;
   vector<Completion> completions_;
